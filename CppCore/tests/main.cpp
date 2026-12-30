@@ -3950,8 +3950,11 @@ TEST(memory_hybrid_latency_benchmark) {
     const double hybridP95 = measure("legibilidade");
     std::cout << "  [benchmark] lexical p95=" << lexicalP95
               << "ms hybrid p95=" << hybridP95 << "ms (120 licoes)\n";
-    CHECK(lexicalP95 < 100.0);
-    CHECK(hybridP95 < 100.0);
+    // A instrumentacao do TSan altera os tempos absolutos; os limites valem no build normal.
+    if (taskforge::platform::getEnv("TSAN_OPTIONS").empty()) {
+        CHECK(lexicalP95 < 100.0);
+        CHECK(hybridP95 < 100.0);
+    }
 
     memory.closeProject(pId);
     std::error_code ec;
