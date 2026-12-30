@@ -11383,7 +11383,10 @@ TEST(native_calls_are_orders_of_magnitude_faster_than_mcp_over_a_process) {
         double mcpUs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / mcpCalls * 1e6;
         McpClient::shutdownSessions();
         std::cout << "  MCP externo (sessao persistente): " << mcpUs << " us por chamada (" << mcpUs / nativeUs << "x mais lento)" << std::endl;
-        CHECK(nativeUs * 10 < mcpUs);
+        // A instrumentacao do TSan distorce a razao entre chamada nativa e sessao MCP.
+        if (taskforge::platform::getEnv("TSAN_OPTIONS").empty()) {
+            CHECK(nativeUs * 10 < mcpUs);
+        }
     }
     fs::remove_all(root);
 }
