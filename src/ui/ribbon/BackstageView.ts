@@ -16,6 +16,9 @@ import { dirName, joinPath, pathCrumbs, stripExtension } from '../../core/paths.
 import { CodeModal } from '../CodeModal.ts';
 import { GlobalDefaultsModal } from '../GlobalDefaultsModal.ts';
 import { WorkspaceManager } from '../../core/workspace/WorkspaceManager.ts';
+import { LibraryRegistry } from '../../core/libraries/LibraryRegistry.ts';
+import { LibraryService } from '../../core/libraries/LibraryService.ts';
+import { bindLibraryBrowser, renderLibraryBrowser } from '../libraries/LibraryTree.ts';
 import { t, getLocale } from '../../i18n/index.ts';
 import { PropertiesController } from '../properties/PropertiesController.ts';
 import { ribbonIcon } from './RibbonIcons.ts';
@@ -49,13 +52,17 @@ export function recencyGroup(iso: string | undefined, now: Date = new Date()): R
 }
 
 export class BackstageView {
+  private static instance: BackstageView | null = null;
   private overlay?: HTMLElement;
   private graph: Graph;
   private viewport: Viewport;
   private projectManager: ProjectManager;
   private codeModal: CodeModal;
   private propertiesController: PropertiesController;
-  private activeSection: 'info' | 'new' | 'open' | 'saveas' | 'export' | 'options' | 'properties' = 'info';
+  private activeSection: 'info' | 'new' | 'open' | 'saveas' | 'export' | 'properties' | 'library' = 'info';
+
+  // Estado do dropdown único da tela Informações (Identificação + Arquivos + Grafo e Pipelines)
+  private infoDropdownOpen = false;
 
   // Estado da Tela "Salvar" unificada (Estilo Office: Projeto Completo vs Apenas um Grafo + Navegação de Pastas)
   private saveAsPlace: SavePlace = 'computer';
@@ -92,6 +99,8 @@ export class BackstageView {
       this.viewport
     );
 
+    BackstageView.instance = this;
+
     if (typeof document !== 'undefined') {
       this.overlay = document.createElement('div');
       this.overlay.className = 'office-backstage-overlay';
@@ -126,7 +135,18 @@ export class BackstageView {
           void this.openProperties(scope, payload.section);
         }
       });
+      // Qualquer ponto da interface que ofereça a biblioteca de ativos deve
+      // abrir esta página, e não uma janela modal.
+      globalEventBus.on('backstage:open', (payload: { section?: string }) => {
+        if (payload?.section === 'library') {
+          void this.open('library');
+        }
+      });
     }
+  }
+
+  public static getInstance(): BackstageView | null {
+    return BackstageView.instance;
   }
 
   public async initSaveAsState(): Promise<void> {
@@ -192,11 +212,19 @@ export class BackstageView {
       await this.initSaveAsState();
     } else if (this.activeSection === 'open' && this.openPlace === 'computer') {
       await this.loadComputerListing();
+    } else if (this.activeSection === 'library') {
+      // O MCP nativo/stdio pode ter gravado .workspace/libraries.json durante a
+      // sessao (derive/install/restore/audit). Recarrega antes de desenhar a pagina.
+      try {
+        await LibraryService.getInstance().reloadFromWorkspace();
+      } catch {
+        // Sem snapshot no disco: mantem o catalogo em memoria.
+      }
     }
   }
 
-  public async open(section: 'info' | 'new' | 'open' | 'save' | 'saveas' | 'export' | 'options' | 'properties' = 'info'): Promise<void> {
-    this.activeSection = section === 'save' ? 'saveas' : section;
+  public async open(section: 'info' | 'new' | 'open' | 'save' | 'saveas' | 'export' | 'options' | 'properties' | 'library' = 'info'): Promise<void> {
+    this.activeSection = section === 'save' ? 'saveas' : section === 'options' ? 'properties' : section;
     try {
       if (this.activeSection !== 'properties') {
         await this.projectManager.init(true);
@@ -270,6 +298,9 @@ export class BackstageView {
             <li class="backstage-nav-item ${this.activeSection === 'info' ? 'active' : ''}" data-section="info">
               <span>ℹ️</span> ${t('backstage.sidebar.info')}
             </li>
+            <li class="backstage-nav-item ${this.activeSection === 'library' ? 'active' : ''}" data-section="library">
+              <span>📚</span> ${t('backstage.sidebar.library')}
+            </li>
             <li class="backstage-nav-item ${this.activeSection === 'new' ? 'active' : ''}" data-section="new">
               <span>📄</span> ${t('backstage.sidebar.new')}
             </li>
@@ -282,14 +313,8 @@ export class BackstageView {
             <li class="backstage-nav-item ${this.activeSection === 'export' ? 'active' : ''}" data-section="export">
               <span>📤</span> ${t('backstage.sidebar.export')}
             </li>
-            <li class="backstage-nav-item" id="btn-backstage-github-repos">
-              <span>🌐</span> ${t('github_repos.title')}
-            </li>
             <li class="backstage-nav-item ${this.activeSection === 'properties' ? 'active' : ''}" data-section="properties">
               <span class="backstage-nav-svg">${ribbonIcon('settings', 18)}</span> ${t('properties_window.hub.nav', 'Propriedades')}
-            </li>
-            <li class="backstage-nav-item ${this.activeSection === 'options' ? 'active' : ''}" data-section="options">
-              <span>⚙️</span> ${t('backstage.sidebar.options')}
             </li>
           </ul>
         </div>
@@ -868,51 +893,55 @@ export class BackstageView {
           <h2 class="backstage-header-title">${t('backstage.info.title')}</h2>
           <p class="backstage-header-sub">${t('backstage.info.subtitle')}</p>
 
+          <!-- DROPDOWN ÚNICO: Identificação + Arquivos + Grafo e Pipelines -->
+          <div class="backstage-info-dropdown">
+            <div class="backstage-info-dropdown-head">
+              <div class="backstage-info-dropdown-label">
+                <strong style="font-size: 16px;">${this.escapeHtml(proj.name)}</strong>
+                <strong style="font-size: 14px; margin-left: 8px; opacity: 0.85;">v${this.escapeHtml(proj.version)}</strong>
+              </div>
+              <button type="button" class="btn btn-secondary-office" id="btn-backstage-info-toggle">
+                ${this.infoDropdownOpen ? t('backstage.info.btn_hide_details') : t('backstage.info.btn_show_details')}
+              </button>
+            </div>
+            ${this.infoDropdownOpen ? `
+              <div class="backstage-info-dropdown-body">
+                <div class="backstage-info-dropdown-section">
+                  <div class="backstage-info-dropdown-section-title">${t('backstage.info.card_ident')}</div>
+                  <p style="margin-bottom: 8px;"><strong>${t('backstage.info.id_label')}</strong>
+                    <code style="display: block; margin-top: 4px; word-break: break-all; overflow-wrap: anywhere; white-space: pre-wrap; background: #f1f5f9; padding: 4px 8px; border-radius: 4px; color: #334155; font-size: 11px; border: 1px solid #e2e8f0; max-width: 100%; box-sizing: border-box;">${this.escapeHtml(proj.projectId)}</code>
+                  </p>
+                  <p style="margin-bottom: 8px;"><strong>${t('backstage.info.desc_label')}</strong> ${this.escapeHtml(proj.description || t('backstage.info.no_desc'))}</p>
+                </div>
+                <div class="backstage-info-dropdown-section">
+                  <div class="backstage-info-dropdown-section-title">${t('backstage.info.card_storage')}</div>
+                  <p style="margin-bottom: 8px;"><strong>${t('backstage.info.persist_type')}</strong> ${proj.database?.type || t('backstage.info.sqlite_default')}</p>
+                  <p style="margin-bottom: 8px;">
+                    <strong>${t('backstage.info.db_file')}</strong>
+                    <code style="display: block; margin-top: 4px; word-break: break-all; overflow-wrap: anywhere; white-space: pre-wrap; background: #f1f5f9; padding: 4px 8px; border-radius: 4px; color: #334155; font-size: 11px; border: 1px solid #e2e8f0; max-width: 100%; box-sizing: border-box;">${this.escapeHtml(proj.database?.filePath || 'storage/database.sqlite')}</code>
+                  </p>
+                  <p style="margin-bottom: 8px;">
+                    <strong>${t('backstage.info.phys_dir')}</strong>
+                    <code style="display: block; margin-top: 4px; word-break: break-all; overflow-wrap: anywhere; white-space: pre-wrap; background: #f1f5f9; padding: 4px 8px; border-radius: 4px; color: #334155; font-size: 11px; border: 1px solid #e2e8f0; max-width: 100%; box-sizing: border-box;">${this.escapeHtml(proj.rootPath)}</code>
+                  </p>
+                  <p style="margin-bottom: 8px;">
+                    <strong>${t('backstage.info.output_dir')}</strong>
+                    <code style="display: block; margin-top: 4px; word-break: break-all; overflow-wrap: anywhere; white-space: pre-wrap; background: #f1f5f9; padding: 4px 8px; border-radius: 4px; color: #334155; font-size: 11px; border: 1px solid #e2e8f0; max-width: 100%; box-sizing: border-box;">${this.escapeHtml(proj.outputDir || 'Output')}</code>
+                  </p>
+                  <button type="button" class="btn btn-secondary-office" id="btn-backstage-library-from-info" style="margin-top: 8px; width: 100%;">${t('backstage.info.btn_open_library', 'Gerenciar Biblioteca de Assets')}</button>
+                </div>
+                <div class="backstage-info-dropdown-section">
+                  <div class="backstage-info-dropdown-section-title">${t('backstage.info.card_graph')}</div>
+                  <p style="margin-bottom: 8px;"><strong>${t('backstage.info.active_nodes')}</strong> ${this.graph.getAllNodes().filter(n => !n.hidden).length}</p>
+                  <p style="margin-bottom: 8px;"><strong>${t('backstage.info.edges_links')}</strong> ${this.graph.getAllEdges().filter(e => !this.graph.getNode(e.sourceNodeId)?.hidden && !this.graph.getNode(e.targetNodeId)?.hidden).length}</p>
+                  <p style="margin-bottom: 8px;"><strong>${t('backstage.info.registered_pipelines')}</strong> ${proj.pipelines ? proj.pipelines.length : 0}</p>
+                </div>
+              </div>
+            ` : ''}
+          </div>
+
+          <!-- TRÊS CARDS ABAIXO DO DROPDOWN -->
           <div class="backstage-cards-grid">
-            <div class="backstage-info-card" style="min-width: 0; max-width: 100%; box-sizing: border-box; overflow: hidden;">
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px;">
-                <h4 class="backstage-card-title" style="margin: 0; min-width: 0;"><span class="backstage-card-icon">${ribbonIcon('file', 18)}</span><span class="backstage-card-title-text">${t('backstage.info.card_ident')}</span></h4>
-                <span class="badge-inherited" style="font-size: 9px; padding: 1px 6px; flex-shrink: 0;">📦 ${t('backstage.info.scope_proj')}</span>
-              </div>
-              <p style="word-break: break-word; overflow-wrap: anywhere; margin-bottom: 8px;"><strong>${t('backstage.info.name_label')}</strong> ${this.escapeHtml(proj.name)}</p>
-              <p style="word-break: break-word; overflow-wrap: anywhere; margin-bottom: 8px;">
-                <strong>${t('backstage.info.id_label')}</strong>
-                <code style="display: block; margin-top: 4px; word-break: break-all; overflow-wrap: anywhere; white-space: pre-wrap; background: #f1f5f9; padding: 4px 8px; border-radius: 4px; color: #334155; font-size: 11px; border: 1px solid #e2e8f0; max-width: 100%; box-sizing: border-box;">${this.escapeHtml(proj.projectId)}</code>
-              </p>
-              <p style="word-break: break-word; overflow-wrap: anywhere; margin-bottom: 8px;"><strong>${t('backstage.info.version_label')}</strong> ${this.escapeHtml(proj.version)}</p>
-              <p style="word-break: break-word; overflow-wrap: anywhere; margin-bottom: 8px;"><strong>${t('backstage.info.desc_label')}</strong> ${this.escapeHtml(proj.description || t('backstage.info.no_desc'))}</p>
-            </div>
-
-            <div class="backstage-info-card" style="min-width: 0; max-width: 100%; box-sizing: border-box; overflow: hidden;">
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px;">
-                <h4 class="backstage-card-title" style="margin: 0; min-width: 0;"><span class="backstage-card-icon">${ribbonIcon('database', 18)}</span><span class="backstage-card-title-text">${t('backstage.info.card_storage')}</span></h4>
-                <span class="badge-inherited" style="font-size: 9px; padding: 1px 6px; flex-shrink: 0;">🛠️ ${t('backstage.info.scope_workspace')}</span>
-              </div>
-              <p style="word-break: break-word; overflow-wrap: anywhere; margin-bottom: 8px;"><strong>${t('backstage.info.persist_type')}</strong> ${proj.database?.type || t('backstage.info.sqlite_default')}</p>
-              <p style="word-break: break-word; overflow-wrap: anywhere; margin-bottom: 8px;">
-                <strong>${t('backstage.info.db_file')}</strong>
-                <code style="display: block; margin-top: 4px; word-break: break-all; overflow-wrap: anywhere; white-space: pre-wrap; background: #f1f5f9; padding: 4px 8px; border-radius: 4px; color: #334155; font-size: 11px; border: 1px solid #e2e8f0; max-width: 100%; box-sizing: border-box;">${this.escapeHtml(proj.database?.filePath || 'storage/database.sqlite')}</code>
-              </p>
-              <p style="word-break: break-word; overflow-wrap: anywhere; margin-bottom: 8px;">
-                <strong>${t('backstage.info.phys_dir')}</strong>
-                <code style="display: block; margin-top: 4px; word-break: break-all; overflow-wrap: anywhere; white-space: pre-wrap; background: #f1f5f9; padding: 4px 8px; border-radius: 4px; color: #334155; font-size: 11px; border: 1px solid #e2e8f0; max-width: 100%; box-sizing: border-box;">${this.escapeHtml(proj.rootPath)}</code>
-              </p>
-              <p style="word-break: break-word; overflow-wrap: anywhere; margin-bottom: 8px;">
-                <strong>${t('backstage.info.output_dir')}</strong>
-                <code style="display: block; margin-top: 4px; word-break: break-all; overflow-wrap: anywhere; white-space: pre-wrap; background: #f1f5f9; padding: 4px 8px; border-radius: 4px; color: #334155; font-size: 11px; border: 1px solid #e2e8f0; max-width: 100%; box-sizing: border-box;">${this.escapeHtml(proj.outputDir || 'Output')}</code>
-              </p>
-            </div>
-
-            <div class="backstage-info-card" style="min-width: 0; max-width: 100%; box-sizing: border-box; overflow: hidden;">
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px;">
-                <h4 class="backstage-card-title" style="margin: 0; min-width: 0;"><span class="backstage-card-icon">${ribbonIcon('subflow', 18)}</span><span class="backstage-card-title-text">${t('backstage.info.card_graph')}</span></h4>
-                <span class="badge-inherited" style="font-size: 9px; padding: 1px 6px; flex-shrink: 0;">📦 ${t('backstage.info.scope_proj')}</span>
-              </div>
-              <p style="margin-bottom: 8px;"><strong>${t('backstage.info.active_nodes')}</strong> ${this.graph.getAllNodes().filter(n => !n.hidden).length}</p>
-              <p style="margin-bottom: 8px;"><strong>${t('backstage.info.edges_links')}</strong> ${this.graph.getAllEdges().filter(e => !this.graph.getNode(e.sourceNodeId)?.hidden && !this.graph.getNode(e.targetNodeId)?.hidden).length}</p>
-              <p style="margin-bottom: 8px;"><strong>${t('backstage.info.registered_pipelines')}</strong> ${proj.pipelines ? proj.pipelines.length : 0}</p>
-            </div>
-
             <div class="backstage-info-card" style="min-width: 0; max-width: 100%; box-sizing: border-box; overflow: hidden;">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px;">
                 <h4 class="backstage-card-title" style="margin: 0; min-width: 0;"><span class="backstage-card-icon">${ribbonIcon('git', 18)}</span><span class="backstage-card-title-text">${t('git_sync.card_git_title', 'Repositório Git Remoto')}</span></h4>
@@ -941,13 +970,16 @@ export class BackstageView {
                 ${t('runner.btn_open_runner', 'Abrir Painel do Runner Standalone...')}
               </button>
             </div>
-          </div>
 
-          <div style="margin-top: 14px;">
-            <h4 class="backstage-section-heading"><span class="backstage-section-icon">${ribbonIcon('wrench', 18)}</span>${t('backstage.info.quick_maintenance')}</h4>
-            <div style="display: flex; gap: 10px;">
-              <button class="tool-btn btn-secondary" id="btn-quick-sync-db" style="font-weight: 700;">${t('backstage.info.btn_sync_db')}</button>
-              <button class="tool-btn btn-secondary" id="btn-quick-clean-cache" style="font-weight: 700;">${t('backstage.info.btn_clean_cache')}</button>
+            <div class="backstage-info-card" style="min-width: 0; max-width: 100%; box-sizing: border-box; overflow: hidden;">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 8px;">
+                <h4 class="backstage-card-title" style="margin: 0; min-width: 0;"><span class="backstage-card-icon">${ribbonIcon('wrench', 18)}</span><span class="backstage-card-title-text">${t('backstage.info.card_maintenance')}</span></h4>
+              </div>
+              <p style="margin-bottom: 10px; font-size: 12.5px; color: #64748b;">${t('backstage.info.maintenance_desc')}</p>
+              <div style="display: flex; gap: 10px;">
+                <button class="tool-btn btn-secondary" id="btn-quick-sync-db" style="font-weight: 700;">${t('backstage.info.btn_sync_db')}</button>
+                <button class="tool-btn btn-secondary" id="btn-quick-clean-cache" style="font-weight: 700;">${t('backstage.info.btn_clean_cache')}</button>
+              </div>
             </div>
           </div>
 
@@ -958,6 +990,9 @@ export class BackstageView {
             ${this.renderRecentProjectsTable(recentList)}
           </div>
         `;
+
+      case 'library':
+        return this.renderLibrarySection();
 
       case 'new':
         return `
@@ -1065,7 +1100,7 @@ export class BackstageView {
               </div>
               <h3>${t('properties_window.scope.studio_title', 'Propriedades do Studio')}</h3>
               <p>${t('properties_window.hub.studio_desc', 'Preferências globais, credenciais, gateway, modelo padrão e integrações desta instalação.')}</p>
-              <button type="button" class="btn btn-primary-office" data-open-properties="studio">${t('properties_window.hub.open', 'Abrir propriedades')}</button>
+              <button type="button" class="btn btn-primary-office" id="btn-options-studio-properties" data-open-properties="studio" data-properties-section="general">${t('properties_window.hub.open', 'Abrir propriedades')}</button>
             </div>
             <div class="backstage-info-card properties-hub-card">
               <div class="properties-hub-card-heading">
@@ -1074,7 +1109,7 @@ export class BackstageView {
               </div>
               <h3>${t('properties_window.scope.workspace_title', 'Propriedades do Workspace')}</h3>
               <p>${t('properties_window.hub.workspace_desc', 'Pastas, catálogos aprovados, governança, sandbox padrão e memória compartilhada.')}</p>
-              <button type="button" class="btn btn-primary-office" data-open-properties="workspace">${t('properties_window.hub.open', 'Abrir propriedades')}</button>
+              <button type="button" class="btn btn-primary-office" id="btn-options-workspace-properties" data-open-properties="workspace" data-properties-section="general">${t('properties_window.hub.open', 'Abrir propriedades')}</button>
             </div>
             <div class="backstage-info-card properties-hub-card">
               <div class="properties-hub-card-heading">
@@ -1086,38 +1121,18 @@ export class BackstageView {
               <button type="button" class="btn btn-primary-office" data-open-properties="project">${t('properties_window.hub.open', 'Abrir propriedades')}</button>
             </div>
           </div>
-        `;
-      }
-      case 'options': {
-        return `
-          <h2 class="backstage-header-title">${t('backstage.options.title')}</h2>
-          <p class="backstage-header-sub">${t('backstage.options.subtitle')}</p>
-
-          <div class="backstage-cards-grid">
-            <article class="backstage-info-card">
-              <h4 class="backstage-card-title"><span class="backstage-card-icon">${ribbonIcon('settings', 18)}</span><span class="backstage-card-title-text">${t('properties_window.scope.studio_title', 'Propriedades do Studio')}</span></h4>
-              <p>${t('properties_window.hub.studio_desc', 'Preferências globais, credenciais, gateway, modelo padrão e integrações desta instalação.')}</p>
-              <button type="button" class="btn btn-primary-office" id="btn-options-studio-properties" data-open-properties="studio" data-properties-section="general">${t('properties_window.hub.open', 'Abrir propriedades')}</button>
-            </article>
-
-            <article class="backstage-info-card">
-              <h4 class="backstage-card-title"><span class="backstage-card-icon">${ribbonIcon('folder', 18)}</span><span class="backstage-card-title-text">${t('properties_window.scope.workspace_title', 'Propriedades do Workspace')}</span></h4>
-              <p>${t('properties_window.hub.workspace_desc', 'Pastas, catálogos aprovados, governança, sandbox padrão e memória compartilhada.')}</p>
-              <button type="button" class="btn btn-primary-office" id="btn-options-workspace-properties" data-open-properties="workspace" data-properties-section="general">${t('properties_window.hub.open', 'Abrir propriedades')}</button>
-            </article>
-
-            <article class="backstage-info-card">
-              <h4 class="backstage-card-title"><span class="backstage-card-icon">${ribbonIcon('catalog', 18)}</span><span class="backstage-card-title-text">${t('backstage.options.preapproved_cat_title')}</span></h4>
-              <p>${t('backstage.options.catalogs_moved', 'Pastas, skills e servidores MCP aprovados agora são gerenciados nas Propriedades do Workspace.')}</p>
-              <button type="button" class="btn btn-secondary-office" data-open-properties="workspace" data-properties-section="catalogs">${t('backstage.options.open_catalogs', 'Abrir catálogos')}</button>
-            </article>
-          </div>
 
           <div class="backstage-recents-section">
             <h3 class="backstage-header-title backstage-inline-title" style="font-size: 16px; margin-bottom: 4px;"><span class="backstage-section-icon">${ribbonIcon('bolt', 18)}</span>${t('backstage.options.integrated_exec_title')}</h3>
             <p class="backstage-header-sub" style="margin-bottom: 14px;">${t('backstage.options.integrated_exec_sub')}</p>
 
             <div class="backstage-cards-grid">
+              <article class="backstage-info-card">
+                <h4 class="backstage-card-title"><span class="backstage-card-icon">${ribbonIcon('catalog', 18)}</span><span class="backstage-card-title-text">${t('backstage.options.preapproved_cat_title')}</span></h4>
+                <p>${t('backstage.options.catalogs_moved', 'Pastas, skills e servidores MCP aprovados agora são gerenciados nas Propriedades do Workspace.')}</p>
+                <button type="button" class="btn btn-secondary-office" data-open-properties="workspace" data-properties-section="catalogs">${t('backstage.options.open_catalogs', 'Abrir catálogos')}</button>
+              </article>
+
               <div class="backstage-info-card">
                 <h4 class="backstage-card-title"><span class="backstage-card-icon">${ribbonIcon('shield', 18)}</span><span class="backstage-card-title-text">${t('backstage.options.auditor_title')}</span></h4>
                 <p>${t('backstage.options.auditor_desc')}</p>
@@ -1142,6 +1157,19 @@ export class BackstageView {
         `;
       }
     }
+  }
+
+  private renderLibrarySection(): string {
+    // A página do Backstage é o único ponto de gestão de bibliotecas, então
+    // lista Studio, Workspace e a biblioteca nativa no mesmo navegador.
+    const libraryHtml = renderLibraryBrowser({ registry: LibraryRegistry.getInstance() });
+    return `
+      <h2 class="backstage-header-title">${t('backstage.library.title', 'Asset Library')}</h2>
+      <p class="backstage-header-sub">${t('backstage.library.subtitle', 'Manage vertex and agent assets in the Arestrix Library.')}</p>
+      <div class="backstage-library-container" id="backstage-library-container">
+        ${libraryHtml}
+      </div>
+    `;
   }
 
   private hasActiveModal(): boolean {
@@ -1452,11 +1480,6 @@ export class BackstageView {
       }
     });
 
-    // Bibliotecas e fontes (o evento legado abre as Propriedades)
-    this.overlay.querySelector('#btn-backstage-github-repos')?.addEventListener('click', () => {
-      globalEventBus.emit('properties:open', { scope: 'studio', section: 'libraries' });
-    });
-
     // Configurar Git do Projeto
     this.overlay.querySelector('#btn-backstage-open-git')?.addEventListener('click', () => {
       globalEventBus.emit('modal:open-git-account');
@@ -1466,6 +1489,18 @@ export class BackstageView {
     this.overlay.querySelector('#btn-backstage-open-runner')?.addEventListener('click', () => {
       // Mantém o Backstage aberto atrás do modal para preservar a tela de origem.
       globalEventBus.emit('runner:open-modal');
+    });
+
+    // Alternar dropdown único de Informações do Projeto
+    this.overlay.querySelector('#btn-backstage-info-toggle')?.addEventListener('click', () => {
+      this.infoDropdownOpen = !this.infoDropdownOpen;
+      this.render();
+    });
+
+    // Abrir página da Biblioteca de Assets a partir do card Arquivos na tela Informações
+    this.overlay.querySelector('#btn-backstage-library-from-info')?.addEventListener('click', () => {
+      this.activeSection = 'library';
+      this.render();
     });
 
     // Criar Projeto
@@ -1539,6 +1574,17 @@ export class BackstageView {
 
     if (this.activeSection === 'open') {
       this.bindOpenSectionEvents();
+    }
+
+    if (this.activeSection === 'library') {
+      const container = this.overlay?.querySelector('#backstage-library-container');
+      if (container) {
+        bindLibraryBrowser(container as HTMLElement, {
+          registry: LibraryRegistry.getInstance(),
+          graph: this.graph,
+          onReturnToStudio: () => this.close()
+        });
+      }
     }
 
     // Exportações (Abre diretamente sobre a BackstageView)

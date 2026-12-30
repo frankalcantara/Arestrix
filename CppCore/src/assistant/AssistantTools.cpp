@@ -10,6 +10,9 @@
 #include <sstream>
 #include <system_error>
 
+#include "build/BuildService.hpp"
+#include "libraries/LibraryCatalog.hpp"
+#include "platform/Process.hpp"
 #include "rt/McpTools.hpp"
 #include "util/Json.hpp"
 
@@ -19,6 +22,7 @@ namespace assistant {
 namespace {
 
 namespace fs = std::filesystem;
+using libraries::LibraryCatalog;
 using rt::langPick;
 using rt::RuntimeLang;
 
@@ -59,6 +63,61 @@ std::optional<double> argNum(const Json& args, const char* key) {
 Json argObj(const Json& args, const char* key) {
     if (!args.is_object() || !args.contains(key) || !args.at(key).is_object()) return Json::object();
     return args.at(key);
+}
+
+bool argBool(const Json& args, const char* key, bool fallback = false) {
+    if (!args.is_object() || !args.contains(key) || !args.at(key).is_boolean()) return fallback;
+    return args.at(key).get<bool>();
+}
+
+bool isValidEnvName(const std::string& key) {
+    if (key.empty() || key.size() > 128) return false;
+    unsigned char first = static_cast<unsigned char>(key[0]);
+    if (!(std::isupper(first) || first == '_')) return false;
+    for (unsigned char c : key) {
+        if (!(std::isupper(c) || std::isdigit(c) || c == '_')) return false;
+    }
+    return true;
+}
+
+bool isSecretEnvName(const std::string& key) {
+    std::string up = key;
+    for (auto& c : up) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    static const char* kPatterns[] = {
+        "KEY", "TOKEN", "SECRET", "PASSWORD", "PASS", "AUTH",
+        "CREDENTIAL", "COOKIE", "BEARER", "PRIVATE", "SIGNING"
+    };
+    for (const char* pat : kPatterns) {
+        if (up.find(pat) != std::string::npos) return true;
+    }
+    return false;
+}
+
+Json readInstalledMcpConfig(const fs::path& root, const std::string& serverId) {
+    if (root.empty() || serverId.empty()) return Json();
+    const fs::path dir = root / ".workspace" / "mcps";
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec)) return Json();
+    auto lowerCmp = [](std::string s) {
+        for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    const std::string wanted = lowerCmp(serverId);
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        if (!entry.is_regular_file(ec) || entry.path().extension() != ".json") continue;
+        auto parsed = jsonutil::tryParse(jsonutil::readFile(entry.path()));
+        if (!parsed || !parsed->is_object()) continue;
+        if (lowerCmp(parsed->value("id", std::string())) == wanted) return *parsed;
+    }
+    return Json();
+}
+
+std::vector<std::string> missingEnvVarsForConfig(const Json& mcpPayload) {
+    std::vector<std::string> missing;
+    for (const auto& var : LibraryCatalog::extractMcpEnvVars(mcpPayload)) {
+        if (platform::getEnv(var).empty()) missing.push_back(var);
+    }
+    return missing;
 }
 
 // Caminho de subflows/modulos (ex.: ["subflowA", "subflowB"]). Ausente = grafo raiz.
@@ -428,7 +487,8 @@ bool storeChild(Json& root, const std::vector<std::string>& path, const Json& ch
 bool scopedTool(const std::string& name) {
     static const std::set<std::string> scoped = {
         "get_graph", "get_node", "validate_graph", "add_node", "update_node", "remove_node",
-        "move_node", "connect", "disconnect", "clear_graph", "attach_skill", "attach_mcp"
+        "move_node", "connect", "disconnect", "clear_graph", "attach_skill", "attach_mcp",
+        "library_add_node"
     };
     return scoped.count(name) > 0;
 }
@@ -436,7 +496,7 @@ bool scopedTool(const std::string& name) {
 bool scopedToolWrites(const std::string& name) {
     static const std::set<std::string> writes = {
         "add_node", "update_node", "remove_node", "move_node", "connect", "disconnect",
-        "clear_graph", "attach_skill", "attach_mcp"
+        "clear_graph", "attach_skill", "attach_mcp", "library_add_node"
     };
     return writes.count(name) > 0;
 }
@@ -657,6 +717,152 @@ std::vector<AssistantToolDef> assistantTools(RuntimeLang lang) {
         object(Json{{"server", prop("string", L("Id do servidor (veja list_mcp_servers).", "Server id (see list_mcp_servers)."))}},
                {"server"}),
         ToolRisk::Read));
+
+    // --- Biblioteca de Vertices, Agentes e MCPs ---
+    tools.push_back(tool("library_taxonomy",
+        L("Devolve a taxonomia em 2 niveis (dominio -> subdominio -> contagem) da Biblioteca Arestrix "
+          "(500+ MCPs, 322+ agentes, skills). Use primeiro para localizar rapidamente o dominio certo.",
+          "Returns the 2-level taxonomy (domain -> subdomain -> count) of the Arestrix Library "
+          "(500+ MCPs, 322+ agents, skills). Call this first to quickly locate the right domain."),
+        object(Json{{"kind", prop("string", L("Filtro opcional: mcp, agent-template, pipeline ou skill.",
+                                              "Optional filter: mcp, agent-template, pipeline or skill."))}}),
+        ToolRisk::Read));
+    tools.push_back(tool("library_list_assets",
+        L("Lista a Biblioteca do Arestrix (nativa + Workspace): id, tipo, dominio, subdominio, status, veredito "
+          "e (para MCPs) transporte, defaultTool, sampleTools e requiredEnvVars.",
+          "Lists the Arestrix Library (native + Workspace): id, kind, domain, subdomain, status, verdict "
+          "and (for MCPs) transport, defaultTool, sampleTools and requiredEnvVars."),
+        object(Json{{"library", prop("string", L("Id da biblioteca (opcional).", "Library id (optional)."))},
+                    {"kind", prop("string", L("Tipo: mcp, agent-template, pipeline ou skill (opcional).",
+                                              "Kind: mcp, agent-template, pipeline or skill (optional)."))},
+                    {"domain", prop("string", L("Filtro por dominio (opcional).", "Domain filter (optional)."))},
+                    {"subdomain", prop("string", L("Filtro por subdominio (opcional).", "Subdomain filter (optional)."))},
+                    {"transport", prop("string", L("Filtro MCP por transporte: stdio ou sse (opcional).",
+                                                   "MCP transport filter: stdio or sse (optional)."))},
+                    {"zero_auth", prop("boolean", L("Se true, retorna apenas MCPs que nao exigem variaveis de ambiente.",
+                                                    "If true, returns only MCPs requiring no environment variables."))},
+                    {"limit", prop("number", L("Maximo de itens (padrao 40, maximo 100).",
+                                               "Maximum items (default 40, max 100)."))},
+                    {"offset", prop("number", L("Deslocamento para paginar (opcional).", "Paging offset (optional)."))}}),
+        ToolRisk::Read));
+    tools.push_back(tool("library_search_assets",
+        L("Busca multi-token na biblioteca por nome, descricao, dominio, subdominio, repositorio ou nomes de ferramentas MCP.",
+          "Multi-token search across the library by name, description, domain, subdomain, repo or MCP tool names."),
+        object(Json{{"query", prop("string", L("Palavras-chave da busca (todas devem casar).", "Search keywords (all must match)."))},
+                    {"kind", prop("string", L("Tipo: mcp, agent-template, pipeline ou skill (opcional).",
+                                              "Kind: mcp, agent-template, pipeline or skill (optional)."))},
+                    {"domain", prop("string", L("Filtro por dominio (opcional).", "Domain filter (optional)."))},
+                    {"subdomain", prop("string", L("Filtro por subdominio (opcional).", "Subdomain filter (optional)."))},
+                    {"transport", prop("string", L("Filtro MCP: stdio ou sse (opcional).", "MCP filter: stdio or sse (optional)."))},
+                    {"zero_auth", prop("boolean", L("Se true, apenas MCPs sem variaveis de ambiente obrigatorias.",
+                                                    "If true, only MCPs without required env vars."))},
+                    {"limit", prop("number", L("Maximo de itens (padrao 40, maximo 100).",
+                                               "Maximum items (default 40, max 100)."))},
+                    {"offset", prop("number", L("Deslocamento para paginar (opcional).", "Paging offset (optional)."))}} ,
+               {"query"}),
+        ToolRisk::Read));
+    tools.push_back(tool("library_get_asset",
+        L("Le um ativo da biblioteca pelo id: metadados, auditoria, template ou payload MCP (com requiredEnvVars, "
+          "missingEnvVars, envStatus e resumo das cachedTools).",
+          "Reads a library asset by id: metadata, audit, template or MCP payload (with requiredEnvVars, "
+          "missingEnvVars, envStatus and compact cachedTools)."),
+        object(Json{{"id", prop("string", L("Id do ativo (veja library_list_assets ou library_search_assets).",
+                                            "Asset id (see library_list_assets or library_search_assets)."))}},
+               {"id"}),
+        ToolRisk::Read));
+    tools.push_back(tool("library_install_asset",
+        L("Instala um ativo MCP ou skill da Biblioteca no Workspace (.workspace/mcps ou .workspace/skills) e registra "
+          "a homologacao no ledger. Se o ativo vier da Biblioteca Arestrix, copia primeiro para Minha biblioteca "
+          "(a Biblioteca Arestrix e estritamente somente leitura). Devolve requiredEnvVars e missingEnvVars.",
+          "Installs an MCP or skill library asset into the Workspace (.workspace/mcps or .workspace/skills) and "
+          "records its approval in the governance ledger. If the asset comes from the Arestrix Library, copies it "
+          "first into My Library (the Arestrix Library is strictly read-only). Returns requiredEnvVars and missingEnvVars."),
+        object(Json{{"asset_id", prop("string", L("Id do ativo MCP ou skill.", "MCP or skill asset id."))},
+                    {"allow_caution", prop("boolean", L("Permite instalar ativos com veredito CAUTION (padrao true).",
+                                                        "Allow installing CAUTION verdict assets (default true)."))}},
+               {"asset_id"}),
+        ToolRisk::Edit));
+    tools.push_back(tool("library_derive_asset",
+        L("Cria uma copia editavel de um ativo da biblioteca em 'Minha biblioteca', mantendo o ativo original da "
+          "Biblioteca Arestrix imutavel. Use antes de library_edit_asset quando precisar personalizar um ativo.",
+          "Creates an editable copy of a library asset in 'My Library', keeping the original asset in the Arestrix "
+          "Library immutable. Use before library_edit_asset when customizing an asset."),
+        object(Json{{"asset_id", prop("string", L("Id do ativo de origem.", "Source asset id."))},
+                    {"name", prop("string", L("Nome da copia em Minha biblioteca (opcional).",
+                                              "Name for the copy in My Library (optional)."))}},
+               {"asset_id"}),
+        ToolRisk::Edit));
+    tools.push_back(tool("library_edit_asset",
+        L("Edita um ativo que ja esteja em 'Minha biblioteca' (nome, descricao ou payload). Recusa editar ativos da "
+          "Biblioteca Arestrix: copie primeiro com library_derive_asset, edite a copia e depois insira com library_add_node.",
+          "Edits an asset that is already in 'My Library' (name, description or payload). Refuses to edit assets in "
+          "the Arestrix Library: copy first with library_derive_asset, edit the copy, then insert with library_add_node."),
+        object(Json{{"asset_id", prop("string", L("Id da copia em Minha biblioteca.", "Copy id in My Library."))},
+                    {"patch", prop("object", L("Objeto JSON com campos a alterar: name, description e/ou payload.",
+                                               "JSON object with fields to update: name, description and/or payload."))}},
+               {"asset_id", "patch"}),
+        ToolRisk::Edit));
+    tools.push_back(tool("library_add_node",
+        L("Cria um vertice no grafo a partir de um ativo da biblioteca em 1 passo. Se o ativo estiver na Biblioteca "
+          "Arestrix, copia automaticamente primeiro para 'Minha biblioteca' (nunca altera a Biblioteca Arestrix), "
+          "instala o MCP/skill quando necessario e cria o vertice pronto para conectar.",
+          "Creates a graph vertex from a library asset in 1 step. If the asset belongs to the Arestrix Library, "
+          "automatically copies it first into 'My Library' (never mutates the Arestrix Library), installs the "
+          "MCP/skill when needed, and creates the vertex ready to connect."),
+        object(Json{{"asset_id", prop("string", L("Id do ativo (veja library_search_assets).",
+                                                   "Asset id (see library_search_assets)."))},
+                    {"label", prop("string", L("Rotulo do vertice (opcional; padrao = nome do ativo).",
+                                               "Vertex label (optional; default = asset name)."))},
+                    {"x", prop("number", L("Posicao horizontal (opcional).", "Horizontal position (optional)."))},
+                    {"y", prop("number", L("Posicao vertical (opcional).", "Vertical position (optional)."))},
+                    {"parameters", prop("object", L("Sobrescreve parametros do template ou tool/arguments/source/output de um MCP (opcional).",
+                                                    "Overrides template parameters or MCP tool/arguments/source/output (optional)."))},
+                    {"tool", prop("string", L("Ferramenta MCP inicial (opcional; padrao = primeira tool do servidor).",
+                                              "Initial MCP tool (optional; default = server's first tool)."))},
+                    {"arguments", prop("object", L("Argumentos JSON iniciais da ferramenta MCP (opcional).",
+                                                   "Initial JSON arguments for the MCP tool (optional)."))}},
+               {"asset_id"}),
+        ToolRisk::Edit));
+
+    // --- Ambiente e Compilacao Standalone ---
+    tools.push_back(tool("check_environment",
+        L("Verifica prontidao do ambiente sem expor segredos: status (configurada true/false) das variaveis de ambiente "
+          "exigidas pelos MCPs instalados ou pedidas em 'vars', alem do compilador C++20 e runtime do Arestrix.",
+          "Checks environment readiness without exposing secrets: configured (true/false) status of env vars required "
+          "by installed MCPs or requested in 'vars', plus C++20 compiler and Arestrix runtime availability."),
+        object(Json{{"vars", Json{{"type", "array"},
+                                  {"description", L("Lista opcional de nomes de variaveis de ambiente a verificar.",
+                                                    "Optional list of environment variable names to check.")}}}}),
+        ToolRisk::Read));
+    tools.push_back(tool("configure_environment",
+        L("Configura variaveis de ambiente NAO-SECRETAS (ex.: AWS_REGION, ARESTRIX_DEFAULT_PROVIDER, LOCAL_LLM_BASE_URL) "
+          "e/ou registra uma lista de variaveis secretas ausentes (request_user_secrets) para o usuario configurar com "
+          "seguranca no painel de Ambiente do Studio. Bloqueia qualquer segredo passado em texto. Pede confirmacao.",
+          "Configures NON-SECRET environment variables (e.g., AWS_REGION, ARESTRIX_DEFAULT_PROVIDER, LOCAL_LLM_BASE_URL) "
+          "and/or lists missing secret variable names (request_user_secrets) for the user to set safely in Studio's "
+          "Environment panel. Hard-blocks secrets passed in plaintext. Asks the user to confirm."),
+        object(Json{{"set_non_secret", prop("object", L("Mapa {NOME_VAR: valor} apenas para configuracoes nao-secretas.",
+                                                        "Map {VAR_NAME: value} for non-secret settings only."))},
+                    {"request_user_secrets", Json{{"type", "array"},
+                                                  {"description", L("Nomes de variaveis secretas que o usuario deve configurar no Studio (ex.: [\"GITHUB_PERSONAL_ACCESS_TOKEN\"]).",
+                                                                    "Secret env var names the user should configure in Studio (e.g. [\"GITHUB_PERSONAL_ACCESS_TOKEN\"]).")}}}}),
+        ToolRisk::Confirm));
+    tools.push_back(tool("compile_project",
+        L("Valida, salva e compila o grafo atual em C++20/Taskflow. No modo 'check', apenas verifica a compilacao; "
+          "no modo 'standalone' (padrao), tambem empacota o executavel autonomo (.exe/binario + manifesto + skills + MCPs) "
+          "via RunnerService. Pede confirmacao ao usuario.",
+          "Validates, saves and compiles the current graph to C++20/Taskflow. In 'check' mode, verifies compilation only; "
+          "in 'standalone' mode (default), also exports the standalone executable package (binary + manifest + skills + MCPs) "
+          "via RunnerService. Asks the user to confirm."),
+        object(Json{{"mode", prop("string", L("'standalone' (padrao) ou 'check' (somente compilar).",
+                                              "'standalone' (default) or 'check' (compile-only)."))},
+                    {"output_name", prop("string", L("Nome do executavel standalone (opcional).", "Standalone executable name (optional)."))},
+                    {"output_dir", prop("string", L("Pasta de saida relativa ao projeto (opcional; padrao dist/runner).",
+                                                    "Output directory relative to project (optional; default dist/runner)."))},
+                    {"title", prop("string", L("Titulo do aplicativo standalone no manifesto (opcional).",
+                                               "Standalone app title in manifest (optional)."))}},
+               {}),
+        ToolRisk::Confirm));
 
     // --- Editar o grafo (aparece no canvas e pode ser desfeito) ---
     tools.push_back(tool("add_node",
@@ -1129,6 +1335,117 @@ ToolOutcome executeAssistantTool(GraphDocument& doc, AssistantHost& host, Runtim
                 {"content", content}
             }, name, Json{{"path", filePath}});
         }
+        if (name == "library_taxonomy" || name == "library_list_assets" ||
+            name == "library_search_assets" || name == "library_get_asset" ||
+            name == "library_install_asset" || name == "library_derive_asset" ||
+            name == "library_edit_asset") {
+            LibraryCatalog catalog;
+            std::string warning;
+            LibraryCatalog::load(projectRootOf(host), catalog, warning);
+
+            if (name == "library_taxonomy") {
+                const std::string kind = argStr(args, "kind");
+                Json result = catalog.taxonomy(kind);
+                if (!warning.empty()) result["warning"] = warning;
+                return okOutcome(result, name, Json{{"kind", kind.empty() ? "all" : kind}});
+            }
+
+            if (name == "library_list_assets") {
+                int limit = 0, offset = 0;
+                if (auto n = argNum(args, "limit")) limit = static_cast<int>(*n);
+                if (auto n = argNum(args, "offset")) offset = static_cast<int>(*n);
+                Json result = catalog.list(argStr(args, "library"), argStr(args, "kind"),
+                                           argStr(args, "domain"), argStr(args, "subdomain"),
+                                           limit, offset, argStr(args, "transport"),
+                                           argBool(args, "zero_auth", false));
+                if (!warning.empty()) result["warning"] = warning;
+                return okOutcome(result, name,
+                                 Json{{"library", argStr(args, "library")}, {"kind", argStr(args, "kind")}});
+            }
+
+            if (name == "library_search_assets") {
+                const std::string query = argStr(args, "query");
+                if (query.empty()) {
+                    return fail(langPick(lang, "Informe um texto para buscar.",
+                                         "Provide a search text."), name);
+                }
+                int limit = 0, offset = 0;
+                if (auto n = argNum(args, "limit")) limit = static_cast<int>(*n);
+                if (auto n = argNum(args, "offset")) offset = static_cast<int>(*n);
+                Json result = catalog.search(query, argStr(args, "kind"), limit,
+                                             argStr(args, "domain"), argStr(args, "subdomain"),
+                                             argStr(args, "transport"), argBool(args, "zero_auth", false),
+                                             offset);
+                if (!warning.empty()) result["warning"] = warning;
+                return okOutcome(result, name, Json{{"query", query}});
+            }
+
+            if (name == "library_install_asset") {
+                const std::string sourceAssetId = argStr(args, "asset_id");
+                if (sourceAssetId.empty()) {
+                    return fail(langPick(lang, "Informe o asset_id para instalar.",
+                                         "Provide the asset_id to install."), name);
+                }
+                std::string copyErr;
+                Json copyRes = catalog.ensureCopyInOwnLibrary(sourceAssetId, copyErr);
+                if (!copyRes.value("ok", false)) {
+                    return fail(copyErr.empty() ? copyRes.value("reason", std::string("Falha ao copiar ativo para Minha biblioteca.")) : copyErr, name);
+                }
+                const std::string workingId = copyRes.value("asset_id", sourceAssetId);
+                const bool allowCaution = argBool(args, "allow_caution", true);
+                std::string installErr;
+                Json result = catalog.installAsset(workingId, allowCaution, installErr);
+                if (!result.value("ok", false)) {
+                    return fail(installErr.empty() ? result.value("reason", std::string("Falha ao instalar ativo.")) : installErr, name);
+                }
+                result["source_asset_id"] = sourceAssetId;
+                result["copied_to_own_library"] = copyRes.value("copied", false);
+                if (!warning.empty()) result["warning"] = warning;
+                return okOutcome(result, name, Json{{"asset", workingId}, {"kind", result.value("kind", std::string())}});
+            }
+
+            if (name == "library_derive_asset") {
+                const std::string sourceAssetId = argStr(args, "asset_id");
+                if (sourceAssetId.empty()) {
+                    return fail(langPick(lang, "Informe o asset_id de origem.",
+                                         "Provide the source asset_id."), name);
+                }
+                std::string deriveErr;
+                Json result = catalog.deriveAsset(sourceAssetId, argStr(args, "name"), "", deriveErr);
+                if (!result.value("ok", false)) {
+                    return fail(deriveErr.empty() ? result.value("reason", std::string("Falha ao copiar ativo.")) : deriveErr, name);
+                }
+                if (!warning.empty()) result["warning"] = warning;
+                return okOutcome(result, name, Json{{"asset", result.value("asset_id", std::string())}});
+            }
+
+            if (name == "library_edit_asset") {
+                const std::string targetAssetId = argStr(args, "asset_id");
+                if (targetAssetId.empty()) {
+                    return fail(langPick(lang, "Informe o asset_id da copia em Minha biblioteca.",
+                                         "Provide the copy asset_id in My Library."), name);
+                }
+                std::string editErr;
+                Json result = catalog.updateDerivedAsset(targetAssetId, argObj(args, "patch"), editErr);
+                if (!result.value("ok", false)) {
+                    return fail(editErr.empty() ? result.value("reason", std::string("Falha ao editar ativo.")) : editErr, name);
+                }
+                if (!warning.empty()) result["warning"] = warning;
+                return okOutcome(result, name, Json{{"asset", targetAssetId}});
+            }
+
+            const std::string id = argStr(args, "id");
+            auto asset = catalog.detail(id);
+            if (!asset) {
+                return fail(langPick(lang, "Ativo nao encontrado na biblioteca: '",
+                                     "Asset not found in the library: '") + id + "'. " +
+                            langPick(lang, "Use library_list_assets ou library_search_assets.",
+                                     "Use library_list_assets or library_search_assets."), name);
+            }
+            Json result = *asset;
+            if (!warning.empty()) result["warning"] = warning;
+            return okOutcome(result, name, Json{{"name", result.value("name", id)}});
+        }
         if (name == "list_skills") {
             return okOutcome(Json{{"skills", listWorkspaceSkills(projectRootOf(host))}}, name, Json::object());
         }
@@ -1151,10 +1468,29 @@ ToolOutcome executeAssistantTool(GraphDocument& doc, AssistantHost& host, Runtim
         }
         if (name == "list_mcp_tools") {
             std::string server = argStr(args, "server");
+            const fs::path root = projectRootOf(host);
             try {
-                Json toolList = rt::McpToolbox::listServerTools(projectRootOf(host), server);
-                return okOutcome(Json{{"server", server}, {"tools", toolList}}, name, Json{{"server", server}});
+                Json toolList = rt::McpToolbox::listServerTools(root, server);
+                return okOutcome(Json{{"server", server}, {"source", "live"}, {"tools", toolList}}, name,
+                                 Json{{"server", server}});
             } catch (const std::exception& ex) {
+                // Fallback seguro para cachedTools quando o servidor instalado depende de ${VAR} ainda nao definida.
+                Json cachedCfg = readInstalledMcpConfig(root, server);
+                if (cachedCfg.is_object()) {
+                    Json missingArr = Json::array();
+                    for (const auto& v : missingEnvVarsForConfig(cachedCfg)) missingArr.push_back(v);
+                    Json cachedTools = cachedCfg.contains("cachedTools") && cachedCfg.at("cachedTools").is_array()
+                                           ? cachedCfg.at("cachedTools") : Json::array();
+                    if (!cachedTools.empty() || !missingArr.empty()) {
+                        return okOutcome(Json{
+                            {"server", server},
+                            {"source", "cached"},
+                            {"tools", cachedTools},
+                            {"missingEnvVars", missingArr},
+                            {"liveError", ex.what()}
+                        }, name, Json{{"server", server}});
+                    }
+                }
                 return fail(langPick(lang, "Falha ao listar ferramentas de '", "Failed to list tools of '") + server +
                             "': " + ex.what(), name);
             }
@@ -1240,12 +1576,40 @@ ToolOutcome executeAssistantTool(GraphDocument& doc, AssistantHost& host, Runtim
                 return fail(langPick(lang, "Vertice nao encontrado: '", "Vertex not found: '") + nodeId + "'.", name);
             }
             std::string serverError;
-            Json serverInfo = findMcpServer(projectRootOf(host), server, serverError);
+            const fs::path root = projectRootOf(host);
+            Json serverInfo = findMcpServer(root, server, serverError);
+            bool autoInstalled = false;
+            if (!serverInfo.is_object()) {
+                // Se o id existir como ativo MCP aprovado/caution na Biblioteca, instala automaticamente no Workspace.
+                LibraryCatalog catalog;
+                std::string warning;
+                LibraryCatalog::load(root, catalog, warning);
+                if (const Json* libAsset = catalog.find(server);
+                    libAsset && libAsset->value("kind", std::string()) == "mcp") {
+                    std::string copyErr;
+                    Json copyRes = catalog.ensureCopyInOwnLibrary(server, copyErr);
+                    if (copyRes.value("ok", false)) {
+                        const std::string workingServer = copyRes.value("asset_id", server);
+                        std::string instErr;
+                        Json instRes = catalog.installAsset(workingServer, true, instErr);
+                        if (instRes.value("ok", false)) {
+                            autoInstalled = true;
+                            server = workingServer;
+                            serverError.clear();
+                            serverInfo = findMcpServer(root, server, serverError);
+                        } else if (!instErr.empty()) {
+                            serverError = instErr;
+                        }
+                    } else if (!copyErr.empty()) {
+                        serverError = copyErr;
+                    }
+                }
+            }
             if (!serverInfo.is_object()) {
                 return fail(langPick(lang, "Servidor MCP '", "MCP server '") + server + "': " + serverError + ".", name);
             }
             server = serverInfo.value("id", server);
-            McpApproval approval = mcpApproval(projectRootOf(host), server);
+            McpApproval approval = mcpApproval(root, server);
             if (approval.status == McpStatus::Rejected) {
                 return fail(langPick(lang, "O servidor MCP '", "MCP server '") + server +
                             langPick(lang, "' foi REJEITADO pela governanca do Studio. Corrija as vulnerabilidades antes de usa-lo.",
@@ -1256,12 +1620,28 @@ ToolOutcome executeAssistantTool(GraphDocument& doc, AssistantHost& host, Runtim
                             langPick(lang, "' esta pendente de auditoria. Audite-o em Workspace > Servidores MCP antes de anexa-lo.",
                                      "' is pending audit. Audit it in Workspace > MCP servers before attaching it."), name);
             }
+            Json missingEnvArr = Json::array();
+            if (Json installedCfg = readInstalledMcpConfig(root, server); installedCfg.is_object()) {
+                for (const auto& v : missingEnvVarsForConfig(installedCfg)) missingEnvArr.push_back(v);
+                if (approval.toolNames.empty() && installedCfg.contains("cachedTools") &&
+                    installedCfg.at("cachedTools").is_array()) {
+                    for (const auto& t : installedCfg.at("cachedTools").arr()) {
+                        if (t.is_object() && !t.value("name", std::string()).empty()) {
+                            approval.toolNames.push_back(t.value("name", std::string()));
+                        }
+                    }
+                }
+            }
             if (!tool.empty() && tool != "*") {
                 std::string toolError;
-                if (!mcpToolExists(projectRootOf(host), server, tool, approval, toolError)) {
-                    return fail(langPick(lang, "Ferramenta '", "Tool '") + tool + langPick(lang, "' indisponivel em '",
-                                                                                          "' is not available on '") +
-                                server + "': " + toolError + ".", name);
+                if (!mcpToolExists(root, server, tool, approval, toolError)) {
+                    // Se as variaveis de ambiente ainda faltam e nao ha cachedTools declaradas, permite configurar o nome
+                    // informado retornando missingEnvVars como aviso.
+                    if (missingEnvArr.empty() || !approval.toolNames.empty()) {
+                        return fail(langPick(lang, "Ferramenta '", "Tool '") + tool + langPick(lang, "' indisponivel em '",
+                                                                                              "' is not available on '") +
+                                    server + "': " + toolError + ".", name);
+                    }
                 }
             }
 
@@ -1282,7 +1662,9 @@ ToolOutcome executeAssistantTool(GraphDocument& doc, AssistantHost& host, Runtim
                 if (args.contains("output") && args.at("output").is_object()) settings["output"] = args.at("output");
                 auto r = doc.updateNode(nodeId, Json{{"mcpSettings", settings}}, lang);
                 if (!r.ok) return fail(r.error, name);
-                ToolOutcome o = okOutcome(Json{{"node", nodeId}, {"server", server}, {"tool", tool}}, name,
+                Json res{{"node", nodeId}, {"server", server}, {"tool", tool}, {"autoInstalled", autoInstalled}};
+                if (!missingEnvArr.empty()) res["missingEnvVars"] = missingEnvArr;
+                ToolOutcome o = okOutcome(res, name,
                                           Json{{"label", node->value("label", nodeId)}, {"server", server}, {"tool", tool}});
                 if (!r.uiOp.is_null()) o.uiOps.push_back(r.uiOp);
                 return o;
@@ -1349,6 +1731,252 @@ ToolOutcome executeAssistantTool(GraphDocument& doc, AssistantHost& host, Runtim
             return o;
         }
 
+        if (name == "library_add_node") {
+            const std::string sourceAssetId = argStr(args, "asset_id");
+            if (sourceAssetId.empty()) {
+                return fail(langPick(lang, "Informe o asset_id do ativo da biblioteca.",
+                                     "Provide the library asset_id."), name);
+            }
+            const fs::path root = projectRootOf(host);
+            LibraryCatalog catalog;
+            std::string warning;
+            LibraryCatalog::load(root, catalog, warning);
+            const Json* sourceAsset = catalog.find(sourceAssetId);
+            if (!sourceAsset) {
+                return fail(langPick(lang, "Ativo nao encontrado na biblioteca: '",
+                                     "Asset not found in the library: '") + sourceAssetId + "'. " +
+                            langPick(lang, "Use library_list_assets ou library_search_assets.",
+                                     "Use library_list_assets or library_search_assets."), name);
+            }
+
+            // Regra de imutabilidade: ativos da Biblioteca Arestrix sao copiados primeiro
+            // para "Minha biblioteca" antes de instalar ou inserir no grafo.
+            std::string workingAssetId = sourceAssetId;
+            bool copiedToOwnLibrary = false;
+            if (catalog.isBuiltinAsset(*sourceAsset)) {
+                std::string copyErr;
+                Json copyRes = catalog.ensureCopyInOwnLibrary(sourceAssetId, copyErr);
+                if (!copyRes.value("ok", false)) {
+                    return fail(copyErr.empty() ? copyRes.value("reason", std::string("Falha ao copiar ativo para Minha biblioteca.")) : copyErr, name);
+                }
+                workingAssetId = copyRes.value("asset_id", sourceAssetId);
+                copiedToOwnLibrary = copyRes.value("copied", false);
+            }
+            const Json* asset = catalog.find(workingAssetId);
+            if (!asset) {
+                return fail(langPick(lang, "Copia do ativo nao encontrada em Minha biblioteca.",
+                                     "Asset copy not found in My Library."), name);
+            }
+
+            Json overrides = argObj(args, "parameters");
+            const std::string explicitTool = argStr(args, "tool");
+            if (!explicitTool.empty()) overrides["tool"] = explicitTool;
+            if (args.contains("arguments") && args.at("arguments").is_object()) {
+                overrides["arguments"] = args.at("arguments");
+            }
+
+            bool mcpInstalled = false;
+            Json reqEnvVars = Json::array();
+            Json missingEnvVars = Json::array();
+            if (asset->value("kind", std::string()) == "mcp") {
+                std::string instErr;
+                Json instRes = catalog.installAsset(workingAssetId, true, instErr);
+                if (!instRes.value("ok", false)) {
+                    return fail(instErr.empty() ? instRes.value("reason", std::string("Falha ao instalar MCP.")) : instErr, name);
+                }
+                mcpInstalled = true;
+                if (instRes.contains("requiredEnvVars")) reqEnvVars = instRes.at("requiredEnvVars");
+                if (instRes.contains("missingEnvVars")) missingEnvVars = instRes.at("missingEnvVars");
+                asset = catalog.find(workingAssetId);
+            }
+
+            Json node;
+            std::string error;
+            const std::string requestedLabel = argStr(args, "label");
+            const std::string defaultCleanLabel = sourceAsset->value("name", workingAssetId);
+            if (!catalog.buildNodeFromAsset(*asset, requestedLabel.empty() ? defaultCleanLabel : requestedLabel, overrides,
+                                            lang, node, error)) {
+                return fail(error, name);
+            }
+            // Com x e y, respeita a posicao; sem ambos, GraphDocument posiciona
+            // a direita do ultimo vertice.
+            std::optional<double> x = argNum(args, "x");
+            std::optional<double> y = argNum(args, "y");
+            if (x && y) node["position"] = Json{{"x", *x}, {"y", *y}, {"z", 0}};
+
+            auto r = doc.addNodeJson(node, lang);
+            if (!r.ok) return fail(r.error, name);
+            const std::string nodeId = r.result.value("id", std::string());
+            Json res{
+                {"node_id", nodeId},
+                {"type", r.result.value("type", std::string())},
+                {"label", r.result.value("label", std::string())},
+                {"asset_id", workingAssetId},
+                {"source_asset_id", sourceAssetId},
+                {"copied_to_own_library", copiedToOwnLibrary},
+                {"ports", Json{{"inputs", r.result.value("inputs", Json::array())},
+                               {"outputs", r.result.value("outputs", Json::array())}}},
+                {"next", langPick(lang, "Use connect para ligar as portas e validate_graph para conferir.",
+                                  "Use connect to wire the ports and validate_graph to check.")}
+            };
+            if (mcpInstalled) {
+                res["installed"] = true;
+                res["server"] = workingAssetId;
+                if (node.contains("mcpSettings") && node.at("mcpSettings").is_object()) {
+                    res["tool"] = node.at("mcpSettings").value("tool", std::string());
+                }
+                res["requiredEnvVars"] = reqEnvVars;
+                res["missingEnvVars"] = missingEnvVars;
+            }
+            ToolOutcome o = okOutcome(res, name, Json{{"label", r.result.value("label", std::string())}, {"asset", workingAssetId}});
+            if (!r.uiOp.is_null()) o.uiOps.push_back(r.uiOp);
+            return o;
+        }
+
+        if (name == "check_environment") {
+            const fs::path root = projectRootOf(host);
+            std::set<std::string> varsToCheck;
+            if (args.contains("vars") && args.at("vars").is_array()) {
+                for (const auto& item : args.at("vars").arr()) {
+                    if (item.is_string() && isValidEnvName(item.get<std::string>())) {
+                        varsToCheck.insert(item.get<std::string>());
+                    }
+                }
+            }
+            // Tambem coleta todas as ${VAR} exigidas pelos MCPs instalados no Workspace.
+            int installedMcpCount = 0;
+            std::error_code ec;
+            const fs::path mcpsDir = root / ".workspace" / "mcps";
+            if (!root.empty() && fs::is_directory(mcpsDir, ec)) {
+                for (const auto& entry : fs::directory_iterator(mcpsDir, ec)) {
+                    if (!entry.is_regular_file(ec) || entry.path().extension() != ".json") continue;
+                    ++installedMcpCount;
+                    auto parsed = jsonutil::tryParse(jsonutil::readFile(entry.path()));
+                    if (parsed && parsed->is_object()) {
+                        for (const auto& v : LibraryCatalog::extractMcpEnvVars(*parsed)) {
+                            varsToCheck.insert(v);
+                        }
+                    }
+                }
+            }
+            Json varList = Json::array();
+            Json missing = Json::array();
+            for (const auto& var : varsToCheck) {
+                const bool configured = !platform::getEnv(var).empty();
+                varList.push_back(Json{{"name", var}, {"configured", configured}, {"secret", isSecretEnvName(var)}});
+                if (!configured) missing.push_back(var);
+            }
+
+            const auto tc = build::detectToolchain();
+            const auto rtLayout = build::locateRuntime();
+            const std::string provider = platform::getEnv("ARESTRIX_DEFAULT_PROVIDER");
+            const std::string model = platform::getEnv("ARESTRIX_DEFAULT_MODEL");
+            Json result{
+                {"vars", varList},
+                {"missingVars", missing},
+                {"installedMcpCount", installedMcpCount},
+                {"studioDefaults", Json{
+                    {"providerConfigured", !provider.empty()},
+                    {"provider", provider},
+                    {"modelConfigured", !model.empty()},
+                    {"model", model}
+                }},
+                {"toolchain", Json{
+                    {"available", tc.kind != build::Toolchain::Kind::None},
+                    {"description", tc.description},
+                    {"runtimeReady", rtLayout.ok},
+                    {"runtimeError", rtLayout.ok ? std::string() : rtLayout.error}
+                }}
+            };
+            return okOutcome(result, name, Json{{"checked", varList.size()}, {"missing", missing.size()}});
+        }
+
+        if (name == "configure_environment") {
+            Json toSet = argObj(args, "set_non_secret");
+            Json applied = Json::array();
+            Json blocked = Json::array();
+            Json errors = Json::array();
+            for (auto it = toSet.begin(); it != toSet.end(); ++it) {
+                const std::string key = it.key();
+                if (!isValidEnvName(key)) {
+                    errors.push_back(key + ": nome de variavel invalido (use MAIUSCULAS_COM_UNDERSCORE)");
+                    continue;
+                }
+                if (isSecretEnvName(key)) {
+                    blocked.push_back(key);
+                    continue;
+                }
+                if (!it.value().is_string() || it.value().get<std::string>().empty()) {
+                    errors.push_back(key + ": valor deve ser string nao vazia");
+                    continue;
+                }
+                std::string err;
+                if (host.setNonSecretEnv(key, it.value().get<std::string>(), err)) {
+                    applied.push_back(key);
+                } else {
+                    errors.push_back(key + ": " + err);
+                }
+            }
+            Json requestedSecrets = Json::array();
+            if (args.contains("request_user_secrets") && args.at("request_user_secrets").is_array()) {
+                for (const auto& s : args.at("request_user_secrets").arr()) {
+                    if (s.is_string() && isValidEnvName(s.get<std::string>())) {
+                        requestedSecrets.push_back(Json{
+                            {"name", s.get<std::string>()},
+                            {"configured", !platform::getEnv(s.get<std::string>()).empty()}
+                        });
+                    }
+                }
+            }
+            if (!blocked.empty() && applied.empty() && requestedSecrets.empty()) {
+                return fail(langPick(lang, "Bloqueado: segredos nunca devem ser enviados pelo chat. Informe os nomes em request_user_secrets para o usuario configurar no Studio: ",
+                                     "Blocked: secrets must never be sent through chat. Pass names in request_user_secrets for the user to configure safely in Studio: ") +
+                                blocked.dump(), name);
+            }
+            return okOutcome(Json{
+                {"applied", applied},
+                {"blockedSecrets", blocked},
+                {"requestedUserSecrets", requestedSecrets},
+                {"errors", errors},
+                {"guidance", langPick(lang,
+                    "Peca ao usuario para preencher as variaveis secretas ausentes em Configuracoes > Ambiente do Studio (sem colar chaves no chat).",
+                    "Ask the user to fill missing secret variables in Studio Settings > Environment (never paste keys in chat).")}
+            }, name, Json{{"applied", applied.size()}, {"secrets", requestedSecrets.size()}});
+        }
+
+        if (name == "compile_project") {
+            const fs::path root = projectRootOf(host);
+            Json v = doc.validate(lang);
+            appendMcpGovernance(doc, root, lang, v);
+            if (!v.value("ok", false)) {
+                return fail(langPick(lang, "O grafo tem erros e nao foi compilado: ",
+                                     "The graph has errors and was not compiled: ") +
+                                v.at("errors").dump(), name);
+            }
+            std::string saveErr;
+            if (!host.savePipeline(doc.schema(), saveErr)) {
+                return fail(langPick(lang, "Falha ao salvar o grafo antes de compilar: ",
+                                     "Failed to save graph before compiling: ") + saveErr, name);
+            }
+            const std::string mode = lowerAscii(argStr(args, "mode"));
+            const bool exportStandalone = (mode != "check");
+            Json runnerPatch = Json::object();
+            if (!argStr(args, "output_name").empty()) runnerPatch["outputName"] = argStr(args, "output_name");
+            if (!argStr(args, "output_dir").empty()) runnerPatch["outputDir"] = argStr(args, "output_dir");
+            if (!argStr(args, "title").empty()) runnerPatch["title"] = argStr(args, "title");
+
+            std::string compErr;
+            Json compRes = host.compileProject(doc.schema(), exportStandalone, runnerPatch, compErr);
+            if (!compRes.is_object() || !compRes.value("ok", false)) {
+                std::string detail = !compErr.empty() ? compErr : compRes.value("error", std::string("Falha na compilacao."));
+                return fail(detail, name);
+            }
+            return okOutcome(compRes, name, Json{
+                {"mode", exportStandalone ? "standalone" : "check"},
+                {"executable", compRes.value("executablePath", std::string())}
+            });
+        }
+
         if (name == "create_project" || name == "open_project") {
             std::string error;
             std::optional<Json> mainGraph = name == "create_project"
@@ -1411,6 +2039,7 @@ ToolOutcome executeAssistantTool(GraphDocument& doc, AssistantHost& host, Runtim
         }
         if (name == "run_pipeline") {
             Json v = doc.validate(lang);
+            appendMcpGovernance(doc, projectRootOf(host), lang, v);
             if (!v.value("ok", false)) {
                 return fail(langPick(lang, "O grafo tem erros e nao foi executado: ", "The graph has errors and was not run: ") +
                                 v.at("errors").dump(), name);

@@ -202,7 +202,7 @@ describe('Workspace Governance, Execution & Pre-Approved Catalogs', () => {
   });
 
   describe('1. Catálogo Homologado e Provisionamento de Diretórios', () => {
-    it('deve inicializar com as 7 habilidades e 6 MCPs pré-aprovados do workspace', () => {
+    it('deve inicializar com as 7 habilidades e 7 MCPs pré-aprovados do workspace', () => {
       const skills = workspaceManager.getApprovedSkills();
       const mcps = workspaceManager.getApprovedMcps();
 
@@ -211,11 +211,12 @@ describe('Workspace Governance, Execution & Pre-Approved Catalogs', () => {
       expect(skills.map(s => s.id)).toContain('ilustracao-vetorial-svg');
       expect(skills.map(s => s.id)).toContain('auditoria-codigo-cpp20');
 
-      expect(mcps.length).toBe(6);
+      expect(mcps.length).toBe(7);
       expect(mcps.map(m => m.id)).toContain('workspace-filesystem');
       expect(mcps.map(m => m.id)).toContain('workspace-taskflow-compiler');
       expect(mcps.map(m => m.id)).toContain('clientes');
       expect(mcps.map(m => m.id)).toContain('keenable');
+      expect(mcps.map(m => m.id)).toContain('arestrix-biblioteca');
     });
 
     it('deve converter uma habilidade homologada em INodeSkill para anexar a vértices', () => {
@@ -448,8 +449,8 @@ describe('Workspace Governance, Execution & Pre-Approved Catalogs', () => {
     });
   });
 
-  describe('5. BackstageView - Seção Opções do Studio', () => {
-    it('deve possuir o item de navegação data-section="options" na barra lateral', () => {
+  describe('5. BackstageView - Seção Unificada Propriedades & Opções', () => {
+    it('deve possuir apenas o item de navegação data-section="properties" sem entrada duplicada de options', () => {
       const graph = new Graph();
       const codeModal = new CodeModal();
       const defaultsModal = new GlobalDefaultsModal(bus);
@@ -457,24 +458,25 @@ describe('Workspace Governance, Execution & Pre-Approved Catalogs', () => {
 
       backstage.open();
       const overlay = backstage.getOverlay()!;
-      expect(overlay.innerHTML).toContain('data-section="options"');
-      expect(overlay.innerHTML).toContain('Opções do Studio');
+      expect(overlay.innerHTML).toContain('data-section="properties"');
+      expect(overlay.innerHTML).toContain('Propriedades');
+      expect(overlay.innerHTML).not.toContain('data-section="options"');
       backstage.close();
     });
 
-    it('deve renderizar os diretórios do workspace e botões de execução ao selecionar a seção options', () => {
+    it('deve reunir os escopos de Propriedades e os controles de execução/catálogos na seção properties', () => {
       const graph = new Graph();
       const codeModal = new CodeModal();
       const defaultsModal = new GlobalDefaultsModal(bus);
       const backstage = new BackstageView(graph, codeModal, defaultsModal);
 
-      (backstage as any).activeSection = 'options';
+      (backstage as any).activeSection = 'properties';
       (backstage as any).render();
 
       const overlay = backstage.getOverlay()!;
-      expect(overlay.innerHTML).toContain('Opções do Studio & Governança do Workspace');
       expect(overlay.innerHTML).toContain('Propriedades do Studio');
       expect(overlay.innerHTML).toContain('Propriedades do Workspace');
+      expect(overlay.innerHTML).toContain('Propriedades do Projeto');
       expect(overlay.innerHTML).toContain('Abrir catálogos');
       expect(overlay.innerHTML).toContain('btn-run-workspace-auditor');
       expect(overlay.innerHTML).toContain('btn-run-workspace-linter');
