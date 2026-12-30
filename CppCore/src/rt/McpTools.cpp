@@ -89,7 +89,11 @@ std::string McpToolbox::agentToolName(const std::string& server, const std::stri
         return s;
     };
     std::string name = "mcp__" + clean(server) + "__" + clean(tool);
-    if (name.size() > 64) name = name.substr(0, 55) + "_" + search::hashHex(name).substr(0, 8);
+    if (name.size() > 64) {
+        const std::string suffix = "_" + search::hashHex(name).substr(0, 8);
+        name.resize(55);
+        name += suffix;
+    }
     return name;
 }
 

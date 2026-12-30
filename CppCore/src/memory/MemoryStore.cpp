@@ -2853,7 +2853,7 @@ std::vector<MemoryLesson> MemoryStore::getLessonsForDomains(
     sql += ") ORDER BY e.confidence DESC, e.recorded_at DESC, e.id DESC";
     Stmt st;
     std::string error;
-    if (!prepare(db_, sql.c_str(), st, error)) {
+    if (!prepare(db_, sql, st, error)) {
         lastError_ = error;
         return out;
     }
@@ -3438,7 +3438,7 @@ std::vector<MemoryEmbeddingRecord> MemoryStore::listEmbeddings(const std::string
     std::string sql = "SELECT object_type,object_id,model,dim,vector,content_hash,COALESCE(domain,''),"
                       "COALESCE(fingerprint,''),created_at FROM memory_embedding WHERE scope_id=? AND model=?";
     if (!fingerprint.empty()) sql += " AND fingerprint=?";
-    if (!prepare(db_, sql.c_str(), st, error)) {
+    if (!prepare(db_, sql, st, error)) {
         lastError_ = error;
         return out;
     }
@@ -3477,7 +3477,7 @@ size_t MemoryStore::embeddingCount(const std::string& scopeId, const std::string
     std::string error;
     std::string sql = "SELECT COUNT(*) FROM memory_embedding WHERE scope_id=? AND model=?";
     if (!fingerprint.empty()) sql += " AND fingerprint=?";
-    if (!prepare(db_, sql.c_str(), st, error)) {
+    if (!prepare(db_, sql, st, error)) {
         lastError_ = error;
         return 0;
     }
@@ -6710,7 +6710,7 @@ taskforge::Json MemoryStore::recurrenceReport(const std::string& scopeId, const 
         "COALESCE(intent_template_hash,'') FROM memory_episode "
         "WHERE scope_id=? AND kind LIKE 'agent_%'" +
         std::string(since.empty() ? "" : " AND created_at>=?") + " ORDER BY rowid";
-    if (prepare(db_, episodeSql.c_str(), st, error)) {
+    if (prepare(db_, episodeSql, st, error)) {
         bindText(st.stmt, 1, scopeId);
         if (!since.empty()) bindText(st.stmt, 2, since);
         while (stepRetry(st.stmt) == SQLITE_ROW) {
@@ -8732,7 +8732,7 @@ std::vector<std::string> MemoryStore::edgeIdsForLenses(
     sql += ")";
     Stmt st;
     std::string error;
-    if (!prepare(db_, sql.c_str(), st, error)) return out;
+    if (!prepare(db_, sql, st, error)) return out;
     bindText(st.stmt, 1, scopeId);
     for (size_t i = 0; i < lensNames.size(); ++i) {
         bindText(st.stmt, static_cast<int>(i + 2), lensNames[i]);
@@ -8830,7 +8830,7 @@ std::vector<MemoryFacetRecord> MemoryStore::listFacets(const std::string& scopeI
     sql += " ORDER BY entity_id,lens_id";
     Stmt st;
     std::string error;
-    if (!prepare(db_, sql.c_str(), st, error)) return out;
+    if (!prepare(db_, sql, st, error)) return out;
     bindText(st.stmt, 1, scopeId);
     int index = 2;
     if (!entityId.empty()) bindText(st.stmt, index++, entityId);
@@ -9102,7 +9102,7 @@ std::vector<MemoryPathRecord> MemoryStore::listPaths(const std::string& scopeId,
     sql += " ORDER BY p.task_type,p.id";
     Stmt st;
     std::string error;
-    if (!prepare(db_, sql.c_str(), st, error)) return out;
+    if (!prepare(db_, sql, st, error)) return out;
     bindText(st.stmt, 1, scopeId);
     if (!state.empty()) bindText(st.stmt, 2, state);
     std::vector<MemoryPathRecord> rows;

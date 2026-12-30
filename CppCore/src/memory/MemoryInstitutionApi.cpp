@@ -19,7 +19,7 @@ std::string lower(std::string value) {
     return value;
 }
 
-std::string trim(std::string value) {
+std::string trim(const std::string& value) {
     const auto first = value.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) return "";
     const auto last = value.find_last_not_of(" \t\r\n");
@@ -267,7 +267,7 @@ InstitutionHttpResponse handleInstitutionRest(MemoryInstitutionService& service,
 
     std::string route = path;
     const auto query = route.find('?');
-    if (query != std::string::npos) route = route.substr(0, query);
+    if (query != std::string::npos) route.resize(query);
     route = lower(route);
     if (route.size() > 1 && route.back() == '/') route.pop_back();
     const std::string verb = lower(method);

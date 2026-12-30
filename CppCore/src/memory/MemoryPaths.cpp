@@ -54,7 +54,10 @@ std::string oneLine(std::string value, size_t maxChars) {
     for (char& ch : value) {
         if (ch == '\n' || ch == '\r') ch = ' ';
     }
-    if (value.size() > maxChars) value = value.substr(0, maxChars) + "...";
+    if (value.size() > maxChars) {
+        value.resize(maxChars);
+        value += "...";
+    }
     return value;
 }
 

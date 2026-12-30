@@ -79,7 +79,7 @@ std::filesystem::path defaultCcrRoot() {
     return std::filesystem::temp_directory_path() / "Arestrix" / "ccr";
 }
 
-CcrStore::CcrStore(std::filesystem::path baseRoot, std::string projectId, std::string runId,
+CcrStore::CcrStore(std::filesystem::path baseRoot, const std::string& projectId, const std::string& runId,
                    CcrLimits limits)
     : dir_(std::move(baseRoot) / safeSegment(projectId) / safeSegment(runId)),
       projectDir_(dir_.parent_path()),

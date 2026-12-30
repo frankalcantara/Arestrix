@@ -27,7 +27,7 @@ std::filesystem::path defaultCcrRoot();
 // A poda e do projeto inteiro (todas as execucoes), por idade e por tamanho total.
 class CcrStore {
 public:
-    CcrStore(std::filesystem::path baseRoot, std::string projectId, std::string runId,
+    CcrStore(std::filesystem::path baseRoot, const std::string& projectId, const std::string& runId,
              CcrLimits limits = {});
 
     // Guarda o original e devolve o token (16 hex). Vazio em falha de escrita.

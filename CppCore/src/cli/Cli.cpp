@@ -3694,7 +3694,7 @@ int runVerifyRunner(const std::vector<std::string>& args) {
         }
     }
 
-    const auto trim = [](std::string value) {
+    const auto trim = [](const std::string& value) {
         const auto first = value.find_first_not_of(" \t\r\n");
         if (first == std::string::npos) return std::string();
         const auto last = value.find_last_not_of(" \t\r\n");
@@ -3758,7 +3758,7 @@ int runSignRunner(const std::vector<std::string>& args) {
     bool required = false;
     bool asJson = false;
 
-    const auto trim = [](std::string value) {
+    const auto trim = [](const std::string& value) {
         const auto first = value.find_first_not_of(" \t\r\n");
         if (first == std::string::npos) return std::string();
         const auto last = value.find_last_not_of(" \t\r\n");

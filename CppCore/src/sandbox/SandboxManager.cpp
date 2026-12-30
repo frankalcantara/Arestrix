@@ -4,11 +4,10 @@
 namespace taskforge {
 namespace sandbox {
 
-SandboxManager::SandboxManager() {
-    dockerDriver = std::make_unique<DockerSandboxDriver>();
-    microvmDriver = std::make_unique<MicroVMSandboxDriver>();
-    hostDriver = std::make_unique<HostProcessDriver>();
-}
+SandboxManager::SandboxManager()
+    : dockerDriver(std::make_unique<DockerSandboxDriver>()),
+      microvmDriver(std::make_unique<MicroVMSandboxDriver>()),
+      hostDriver(std::make_unique<HostProcessDriver>()) {}
 
 SandboxManager& SandboxManager::instance() {
     static SandboxManager instance;

@@ -151,9 +151,15 @@ void setupStudioConsole() {
         // Processo sem console, mas o pai tem um: usa o console do pai.
         shared = true;
         FILE* file = nullptr;
-        freopen_s(&file, "CONOUT$", "w", stdout);
-        freopen_s(&file, "CONOUT$", "w", stderr);
-        freopen_s(&file, "CONIN$", "r", stdin);
+        if (freopen_s(&file, "CONOUT$", "w", stdout) != 0) {
+            // Sem stdio do console do pai; mantem os fluxos atuais.
+        }
+        if (freopen_s(&file, "CONOUT$", "w", stderr) != 0) {
+            // Sem stdio do console do pai; mantem os fluxos atuais.
+        }
+        if (freopen_s(&file, "CONIN$", "r", stdin) != 0) {
+            // Sem stdio do console do pai; mantem os fluxos atuais.
+        }
         std::cout.clear();
         std::cerr.clear();
         console = GetConsoleWindow();

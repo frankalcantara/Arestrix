@@ -28,7 +28,7 @@ Json prop(const char* type, const std::string& description) {
     return Json{{"type", type}, {"description", description}};
 }
 
-Json object(Json properties, std::vector<std::string> required = {}) {
+Json object(Json properties, const std::vector<std::string>& required = {}) {
     Json s = Json::object();
     s["type"] = "object";
     s["properties"] = std::move(properties);

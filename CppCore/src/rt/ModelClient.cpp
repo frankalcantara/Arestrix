@@ -31,7 +31,7 @@ std::string lower(std::string s) {
 }
 
 // Cabecalhos nao podem carregar CR/LF nem valores arbitrariamente longos.
-std::string headerSafe(std::string value, size_t maxLen = 200) {
+std::string headerSafe(const std::string& value, size_t maxLen = 200) {
     std::string out;
     out.reserve(std::min(value.size(), maxLen));
     for (unsigned char c : value) {

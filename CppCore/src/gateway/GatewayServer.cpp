@@ -447,9 +447,7 @@ bool GatewayServer::run(std::string& error) {
             }
             if (route.protocol == "anthropic") {
                 upstream.headers["x-api-key"] = providerKey;
-                if (upstream.headers.find("anthropic-version") == upstream.headers.end()) {
-                    upstream.headers["anthropic-version"] = "2023-06-01";
-                }
+                upstream.headers.try_emplace("anthropic-version", "2023-06-01");
             } else {
                 upstream.headers["Authorization"] = "Bearer " + providerKey;
             }

@@ -19,7 +19,7 @@ namespace {
 
 constexpr size_t kMaxQueryChars = 6000;
 
-std::string oneLine(std::string value, size_t maxChars) {
+std::string oneLine(const std::string& value, size_t maxChars) {
     std::string out;
     out.reserve(std::min(value.size(), maxChars + 3));
     bool pendingSpace = false;

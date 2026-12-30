@@ -394,7 +394,10 @@ std::string envOr(const std::string& name, const std::string& fallback) {
 
 std::string summarizeArgs(const json& args) {
     std::string s = args.dump();
-    if (s.size() > 160) s = s.substr(0, 157) + "...";
+    if (s.size() > 160) {
+        s.resize(157);
+        s += "...";
+    }
     return s;
 }
 
