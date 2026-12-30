@@ -1437,7 +1437,8 @@ taskforge::search::IndexStats refreshProjectSearch(bool force) {
     if (!force && root == lastRoot && now - last < std::chrono::seconds(2)) return lastStats;
 
     std::vector<taskforge::search::PipelineSource> sources;
-    for (const auto& p : pm.getCurrentProject().pipelines) sources.push_back({p.id, p.name, p.file});
+    const auto currentProject = pm.getCurrentProject();
+    for (const auto& p : currentProject.pipelines) sources.push_back({p.id, p.name, p.file});
     lastStats = projectSearchIndex().refresh(root, sources);
     lastRoot = root;
     last = now;
@@ -3621,6 +3622,8 @@ int main(int argc, char** argv) {
     }
 
     webui::window win;
+    // gWindow aponta para a janela local de main, que vive ate o fim do processo.
+    // cppcheck-suppress danglingLifetime
     gWindow = &win;
 
     // Registra as funções que o TypeScript poderá chamar
