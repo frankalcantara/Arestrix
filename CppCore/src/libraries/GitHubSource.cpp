@@ -1,3 +1,4 @@
+#include "platform/Process.hpp"
 #include "libraries/GitHubSource.hpp"
 
 #include "rt/Http.hpp"
@@ -54,9 +55,9 @@ std::string trimTrailingSlash(std::string value) {
 }
 
 std::string testBase(const char* key) {
-    const char* mode = std::getenv("ARESTRIX_TEST_MODE");
+    const char* mode = ::taskforge::platform::getEnvCStr("ARESTRIX_TEST_MODE");
     if (!mode || std::string(mode) != "1") return {};
-    const char* value = std::getenv(key);
+    const char* value = ::taskforge::platform::getEnvCStr(key);
     if (!value || !*value) return {};
     const std::string base = trimTrailingSlash(value);
     return isLoopbackUrl(base + "/") ? base : std::string{};
@@ -73,10 +74,10 @@ std::string rawBase() {
 }
 
 std::string githubToken() {
-    if (const char* token = std::getenv("ARESTRIX_GITHUB_TOKEN"); token && *token) {
+    if (const char* token = ::taskforge::platform::getEnvCStr("ARESTRIX_GITHUB_TOKEN"); token && *token) {
         return token;
     }
-    if (const char* token = std::getenv("GITHUB_TOKEN"); token && *token) {
+    if (const char* token = ::taskforge::platform::getEnvCStr("GITHUB_TOKEN"); token && *token) {
         return token;
     }
     return {};

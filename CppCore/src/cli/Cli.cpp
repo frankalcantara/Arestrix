@@ -397,6 +397,8 @@ int runEnv(const std::vector<std::string>& args) {
             return ok ? 0 : kExitRuntime;
         }
         if (!hasValue) {
+            // --stdin e o caminho padrao quando --value nao e informado.
+            (void)fromStdin;
             std::ostringstream ss;
             ss << std::cin.rdbuf();
             value = trimTrailingNewlines(ss.str());
@@ -1606,7 +1608,7 @@ int runMemory(const std::vector<std::string>& args) {
         if (command == "workspace" || command == "promote") {
             std::string resolvedWorkspace = workspaceId;
             if (resolvedWorkspace.empty()) {
-                if (const char* env = std::getenv("ARESTRIX_WORKSPACE_ID"); env && *env) {
+                if (const char* env = ::taskforge::platform::getEnvCStr("ARESTRIX_WORKSPACE_ID"); env && *env) {
                     resolvedWorkspace = env;
                 } else {
                     resolvedWorkspace = root.filename().string();
@@ -2716,8 +2718,9 @@ std::string cliPromptInteraction(const std::string& requestJson, const std::atom
                     const std::string maybeIndex = trimText(line);
                     if (!maybeIndex.empty() &&
                         std::all_of(maybeIndex.begin(), maybeIndex.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; })) {
-                        const int index = std::atoi(maybeIndex.c_str());
-                        if (index >= 1 && static_cast<size_t>(index) <= options.size()) {
+                        int index = 0;
+                        if (parsePositiveInt(maybeIndex, index) && index >= 1 &&
+                            static_cast<size_t>(index) <= options.size()) {
                             selected = optionValue(options[static_cast<size_t>(index - 1)]);
                             matched = true;
                         }
@@ -2749,8 +2752,9 @@ std::string cliPromptInteraction(const std::string& requestJson, const std::atom
                     bool matched = false;
                     if (!options.empty()) {
                         if (std::all_of(part.begin(), part.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; })) {
-                            const int index = std::atoi(part.c_str());
-                            if (index >= 1 && static_cast<size_t>(index) <= options.size()) {
+                            int index = 0;
+                            if (parsePositiveInt(part, index) && index >= 1 &&
+                                static_cast<size_t>(index) <= options.size()) {
                                 value = optionValue(options[static_cast<size_t>(index - 1)]);
                                 matched = true;
                             }
@@ -3694,7 +3698,7 @@ int runVerifyRunner(const std::vector<std::string>& args) {
         }
     }
 
-    const auto trim = [](std::string value) {
+    const auto trim = [](const std::string& value) {
         const auto first = value.find_first_not_of(" \t\r\n");
         if (first == std::string::npos) return std::string();
         const auto last = value.find_last_not_of(" \t\r\n");
@@ -3702,7 +3706,7 @@ int runVerifyRunner(const std::vector<std::string>& args) {
     };
     publicKey = trim(publicKey);
     if (publicKey.empty()) {
-        if (const char* envKey = std::getenv("ARESTRIX_RUNNER_PUBLIC_KEY")) {
+        if (const char* envKey = ::taskforge::platform::getEnvCStr("ARESTRIX_RUNNER_PUBLIC_KEY")) {
             publicKey = trim(envKey);
         }
     }
@@ -3758,7 +3762,7 @@ int runSignRunner(const std::vector<std::string>& args) {
     bool required = false;
     bool asJson = false;
 
-    const auto trim = [](std::string value) {
+    const auto trim = [](const std::string& value) {
         const auto first = value.find_first_not_of(" \t\r\n");
         if (first == std::string::npos) return std::string();
         const auto last = value.find_last_not_of(" \t\r\n");
@@ -3796,9 +3800,9 @@ int runSignRunner(const std::vector<std::string>& args) {
 
     key = trim(key);
     if (key.empty()) {
-        if (const char* envKey = std::getenv("ARESTRIX_RUNNER_SIGNING_KEY")) {
+        if (const char* envKey = ::taskforge::platform::getEnvCStr("ARESTRIX_RUNNER_SIGNING_KEY")) {
             key = trim(envKey);
-        } else if (const char* envFile = std::getenv("ARESTRIX_RUNNER_SIGNING_KEY_FILE")) {
+        } else if (const char* envFile = ::taskforge::platform::getEnvCStr("ARESTRIX_RUNNER_SIGNING_KEY_FILE")) {
             std::ifstream in(envFile);
             if (in.is_open()) {
                 std::stringstream ss;

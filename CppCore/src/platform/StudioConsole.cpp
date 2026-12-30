@@ -1,3 +1,4 @@
+#include "platform/Process.hpp"
 #include "platform/StudioConsole.hpp"
 
 #include <algorithm>
@@ -120,9 +121,9 @@ fs::path studioLogPath() {
     }
     return base / "Arestrix" / "logs" / "studio.log";
 #else
-    const char* state = std::getenv("XDG_STATE_HOME");
+    const char* state = ::taskforge::platform::getEnvCStr("XDG_STATE_HOME");
     if (state && *state) return fs::path(state) / "arestrix" / "studio.log";
-    const char* home = std::getenv("HOME");
+    const char* home = ::taskforge::platform::getEnvCStr("HOME");
     if (home && *home) return fs::path(home) / ".local" / "state" / "arestrix" / "studio.log";
     std::error_code ec;
     fs::path base = fs::current_path(ec);
@@ -151,9 +152,15 @@ void setupStudioConsole() {
         // Processo sem console, mas o pai tem um: usa o console do pai.
         shared = true;
         FILE* file = nullptr;
-        freopen_s(&file, "CONOUT$", "w", stdout);
-        freopen_s(&file, "CONOUT$", "w", stderr);
-        freopen_s(&file, "CONIN$", "r", stdin);
+        if (freopen_s(&file, "CONOUT$", "w", stdout) != 0) {
+            // Sem stdio do console do pai; mantem os fluxos atuais.
+        }
+        if (freopen_s(&file, "CONOUT$", "w", stderr) != 0) {
+            // Sem stdio do console do pai; mantem os fluxos atuais.
+        }
+        if (freopen_s(&file, "CONIN$", "r", stdin) != 0) {
+            // Sem stdio do console do pai; mantem os fluxos atuais.
+        }
         std::cout.clear();
         std::cerr.clear();
         console = GetConsoleWindow();

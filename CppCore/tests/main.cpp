@@ -2505,7 +2505,8 @@ TEST(memory_index_pending_respects_object_and_time_budgets) {
 
     // Servidor fora do ar: a rodada termina sem excecao e o estado fica failed.
     memory.setEmbeddingProvider(pId, std::make_shared<FailingEmbeddingProvider>());
-    const auto failed = memory.indexPending(pId, 1000, 10);
+    // Orcamento amplo para o carregamento dos pendentes mesmo sob instrumentacao (TSan).
+    const auto failed = memory.indexPending(pId, 30000, 10);
     CHECK(!failed.value("ok", true));
     CHECK(failed.value("state", std::string()) == "failed");
     CHECK(failed.value("failedThisRun", 0LL) > 0);
@@ -3949,8 +3950,11 @@ TEST(memory_hybrid_latency_benchmark) {
     const double hybridP95 = measure("legibilidade");
     std::cout << "  [benchmark] lexical p95=" << lexicalP95
               << "ms hybrid p95=" << hybridP95 << "ms (120 licoes)\n";
-    CHECK(lexicalP95 < 100.0);
-    CHECK(hybridP95 < 100.0);
+    // A instrumentacao do TSan altera os tempos absolutos; os limites valem no build normal.
+    if (taskforge::platform::getEnv("TSAN_OPTIONS").empty()) {
+        CHECK(lexicalP95 < 100.0);
+        CHECK(hybridP95 < 100.0);
+    }
 
     memory.closeProject(pId);
     std::error_code ec;
@@ -11383,7 +11387,10 @@ TEST(native_calls_are_orders_of_magnitude_faster_than_mcp_over_a_process) {
         double mcpUs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() / mcpCalls * 1e6;
         McpClient::shutdownSessions();
         std::cout << "  MCP externo (sessao persistente): " << mcpUs << " us por chamada (" << mcpUs / nativeUs << "x mais lento)" << std::endl;
-        CHECK(nativeUs * 10 < mcpUs);
+        // A instrumentacao do TSan distorce a razao entre chamada nativa e sessao MCP.
+        if (taskforge::platform::getEnv("TSAN_OPTIONS").empty()) {
+            CHECK(nativeUs * 10 < mcpUs);
+        }
     }
     fs::remove_all(root);
 }

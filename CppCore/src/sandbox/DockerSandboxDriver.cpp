@@ -8,11 +8,19 @@ namespace sandbox {
 
 namespace fs = std::filesystem;
 
-DockerSandboxDriver::DockerSandboxDriver(const std::string& image) {
-    defaultImage = image;
-    if (defaultImage.empty()) defaultImage = platform::getEnv("ARESTRIX_SANDBOX_IMAGE");
-    if (defaultImage.empty()) defaultImage = "debian:stable-slim";
+namespace {
+
+std::string resolveDefaultImage(const std::string& image) {
+    if (!image.empty()) return image;
+    std::string envImage = platform::getEnv("ARESTRIX_SANDBOX_IMAGE");
+    if (!envImage.empty()) return envImage;
+    return "debian:stable-slim";
 }
+
+} // namespace
+
+DockerSandboxDriver::DockerSandboxDriver(const std::string& image)
+    : defaultImage(resolveDefaultImage(image)) {}
 
 bool DockerSandboxDriver::isAvailable() const {
     std::lock_guard<std::mutex> lock(probeMutex);

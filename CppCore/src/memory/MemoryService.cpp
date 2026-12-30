@@ -1,3 +1,4 @@
+#include "platform/Process.hpp"
 #include "MemoryService.hpp"
 #include "assistant/AssistantSession.hpp"
 #include "MemoryCatalog.hpp"
@@ -534,7 +535,7 @@ std::string MemoryService::scopeId(const std::string& projectId) const {
 }
 
 std::string MemoryService::defaultPath(const std::string&) const {
-    if (const char* env = std::getenv("ARESTRIX_MEMORY_DB"); env && *env) return env;
+    if (const char* env = ::taskforge::platform::getEnvCStr("ARESTRIX_MEMORY_DB"); env && *env) return env;
     return ".arestrix/memory/memory.db";
 }
 
@@ -545,7 +546,7 @@ std::string MemoryService::databasePath(const std::string& projectId) const {
 }
 
 std::string MemoryService::defaultTelemetryPath(const std::string& projectId) const {
-    if (const char* env = std::getenv("ARESTRIX_TELEMETRY_DB"); env && *env) return env;
+    if (const char* env = ::taskforge::platform::getEnvCStr("ARESTRIX_TELEMETRY_DB"); env && *env) return env;
     auto it = paths_.find(projectKey(projectId));
     if (it != paths_.end() && !it->second.empty() && it->second != ":memory:") {
         std::filesystem::path db(it->second);
@@ -672,7 +673,7 @@ bool MemoryService::configure(const std::string& projectId, bool persistent,
         configureWorkspaceForProjectLocked(id, path);
         const fs::path catalogPath = fs::path(path).parent_path() / "catalog.json";
         std::string catalogMode = MemoryCatalog::instance().mode();
-        if (const char* env = std::getenv("ARESTRIX_MEMORY_CATALOG_MODE"); env && *env) {
+        if (const char* env = ::taskforge::platform::getEnvCStr("ARESTRIX_MEMORY_CATALOG_MODE"); env && *env) {
             catalogMode = env;
         }
         std::string catalogError;
@@ -724,7 +725,7 @@ void MemoryService::configureWorkspaceForProjectLocked(const std::string& projec
     std::error_code ec;
     if (!std::filesystem::is_regular_file(workspaceDb, ec)) return;
     std::string workspaceId;
-    if (const char* env = std::getenv("ARESTRIX_WORKSPACE_ID"); env && *env) {
+    if (const char* env = ::taskforge::platform::getEnvCStr("ARESTRIX_WORKSPACE_ID"); env && *env) {
         workspaceId = env;
     } else {
         workspaceId = root.filename().string();
@@ -4321,7 +4322,7 @@ taskforge::Json MemoryService::creditAuditContainerPlan(
     const auto config = creditAuditConfig(projectId);
     std::string image = request.value("image", config.containerImage);
     if (image.empty()) {
-        const char* envImage = std::getenv("ARESTRIX_SANDBOX_IMAGE");
+        const char* envImage = ::taskforge::platform::getEnvCStr("ARESTRIX_SANDBOX_IMAGE");
         if (envImage && *envImage) image = envImage;
     }
     if (image.empty()) image = "debian:stable-slim";

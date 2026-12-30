@@ -1,3 +1,4 @@
+#include "platform/Process.hpp"
 #include "memory/MemoryInstitutionApi.hpp"
 #include "memory/MemoryInstitutionServer.hpp"
 #include "memory/MemoryInstitutionService.hpp"
@@ -78,7 +79,7 @@ bool loadTokens(MemoryInstitutionService& service, const std::vector<std::string
                 std::string& error) {
     std::string tokensJson = argValue(args, "--tokens-json");
     if (tokensJson.empty()) {
-        const char* env = std::getenv("ARESTRIX_INSTITUTION_TOKENS");
+        const char* env = ::taskforge::platform::getEnvCStr("ARESTRIX_INSTITUTION_TOKENS");
         if (env && *env) tokensJson = env;
     }
     return taskforge::memory::loadInstitutionTokens(
@@ -89,7 +90,7 @@ int runMcp(MemoryInstitutionService& service, const std::vector<std::string>& ar
            std::string& error) {
     std::string token = argValue(args, "--token");
     if (token.empty()) {
-        const char* env = std::getenv("ARESTRIX_INSTITUTION_TOKEN");
+        const char* env = ::taskforge::platform::getEnvCStr("ARESTRIX_INSTITUTION_TOKEN");
         if (env && *env) token = env;
     }
     if (token.empty()) {

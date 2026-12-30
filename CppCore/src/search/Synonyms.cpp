@@ -1,3 +1,4 @@
+#include "platform/Process.hpp"
 #include "search/Synonyms.hpp"
 
 #include <algorithm>
@@ -63,11 +64,11 @@ std::string synonymDir() {
     }
     fs::path base;
 #ifdef _WIN32
-    const char* appdata = std::getenv("APPDATA");
+    const char* appdata = ::taskforge::platform::getEnvCStr("APPDATA");
     base = appdata && *appdata ? fs::path(appdata) / "Arestrix" : fs::path(".") / ".arestrix-user";
 #else
-    const char* xdg = std::getenv("XDG_CONFIG_HOME");
-    const char* home = std::getenv("HOME");
+    const char* xdg = ::taskforge::platform::getEnvCStr("XDG_CONFIG_HOME");
+    const char* home = ::taskforge::platform::getEnvCStr("HOME");
     if (xdg && *xdg) base = fs::path(xdg) / "arestrix";
     else if (home && *home) base = fs::path(home) / ".config" / "arestrix";
     else base = fs::path(".") / ".arestrix-user";

@@ -1,3 +1,4 @@
+#include "platform/Process.hpp"
 #include "rt/McpTools.hpp"
 
 #include <algorithm>
@@ -68,7 +69,7 @@ std::string McpToolbox::expandEnv(const std::string& text) {
                 for (char c : name)
                     if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_')) ok = false;
                 if (ok) {
-                    const char* v = std::getenv(name.c_str());
+                    const char* v = ::taskforge::platform::getEnvCStr(name.c_str());
                     if (v && *v) out += v;
                     else if (hasFallback) out += fallback;
                     else throw mcp::McpError(mcp::McpErrorCode::EnvVarUnset, name);
@@ -89,7 +90,11 @@ std::string McpToolbox::agentToolName(const std::string& server, const std::stri
         return s;
     };
     std::string name = "mcp__" + clean(server) + "__" + clean(tool);
-    if (name.size() > 64) name = name.substr(0, 55) + "_" + search::hashHex(name).substr(0, 8);
+    if (name.size() > 64) {
+        const std::string suffix = "_" + search::hashHex(name).substr(0, 8);
+        name.resize(55);
+        name += suffix;
+    }
     return name;
 }
 

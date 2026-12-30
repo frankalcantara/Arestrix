@@ -1,3 +1,4 @@
+#include "platform/Process.hpp"
 #include "project/CorporateVault.hpp"
 #include "rt/Http.hpp"
 #include "util/Json.hpp"
@@ -190,7 +191,7 @@ bool AzureKeyVaultProvider::fetchSecret(
             } catch (...) {}
         }
     } else if (authMethod == "service-principal") {
-        const char* secretEnv = std::getenv("AZURE_CLIENT_SECRET");
+        const char* secretEnv = ::taskforge::platform::getEnvCStr("AZURE_CLIENT_SECRET");
         if (secretEnv && *secretEnv && !tenantId.empty() && !clientId.empty()) {
             std::string oauthEndpoint = "https://login.microsoftonline.com/" + tenantId + "/oauth2/v2.0/token";
             rt::HttpRequest tokReq;
@@ -214,7 +215,7 @@ bool AzureKeyVaultProvider::fetchSecret(
 
     // Fallback: se houver variável AZURE_KEY_VAULT_TOKEN no ambiente local de TI
     if (token.empty()) {
-        const char* localTok = std::getenv("AZURE_KEY_VAULT_TOKEN");
+        const char* localTok = ::taskforge::platform::getEnvCStr("AZURE_KEY_VAULT_TOKEN");
         if (localTok && *localTok) {
             token = localTok;
         }
@@ -324,7 +325,7 @@ bool CorporateSecretResolver::resolve(
 
     // 3. Fallback para Variaveis de Ambiente do Sistema Operacional
     if (config.fallbackToEnvironment) {
-        const char* val = std::getenv(secretKey.c_str());
+        const char* val = ::taskforge::platform::getEnvCStr(secretKey.c_str());
         if (val && *val) {
             outSecret = val;
             return true;

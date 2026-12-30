@@ -230,6 +230,9 @@ void drainAsyncCalls() {
     for (const auto& entry : entries) {
         std::unique_lock<std::mutex> lock(entry->mutex);
         entry->cv.wait(lock, [&entry]() { return entry->done; });
+        // Destroi o future de std::async depois da conclusao para juntar a thread
+        // auxiliar; o resultado ja esta copiado em entry->result para consultas.
+        entry->future = std::future<ToolResult>();
     }
 }
 

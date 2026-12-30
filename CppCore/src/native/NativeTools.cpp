@@ -71,8 +71,8 @@ Json schema(const std::vector<Prop>& properties, const std::vector<std::string>&
     for (const auto& p : properties) {
         Json item;
         item["type"] = p.type;
-        const std::string desc = rt::langPick(lang, p.description.c_str(),
-                                              p.descriptionEn.empty() ? p.description.c_str() : p.descriptionEn.c_str());
+        const std::string desc = rt::langPick(lang, p.description,
+                                              p.descriptionEn.empty() ? p.description : p.descriptionEn);
         if (!desc.empty()) item["description"] = desc;
         props[p.name] = item;
     }

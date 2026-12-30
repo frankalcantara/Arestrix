@@ -32,7 +32,7 @@ Json prop(const char* type, const std::string& description) {
     return Json{{"type", type}, {"description", description}};
 }
 
-Json object(Json properties, std::vector<std::string> required = {}) {
+Json object(Json properties, const std::vector<std::string>& required = {}) {
     Json s = Json::object();
     s["type"] = "object";
     s["properties"] = std::move(properties);
@@ -1523,7 +1523,13 @@ ToolOutcome executeAssistantTool(GraphDocument& doc, AssistantHost& host, Runtim
         }
         if (name == "move_node") {
             std::string id = argStr(args, "id");
-            return fromEdit(doc.moveNode(id, *argNum(args, "x"), *argNum(args, "y"), lang), Json{{"label", labelOf(doc, id)}});
+            const auto x = argNum(args, "x");
+            const auto y = argNum(args, "y");
+            if (!x || !y) {
+                return fail(langPick(lang, "Informe as coordenadas x e y para mover o vertice.",
+                                     "Provide x and y coordinates to move the vertex."), name);
+            }
+            return fromEdit(doc.moveNode(id, *x, *y, lang), Json{{"label", labelOf(doc, id)}});
         }
         if (name == "attach_skill") {
             std::string nodeId = argStr(args, "node_id");

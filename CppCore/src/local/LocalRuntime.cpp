@@ -791,7 +791,7 @@ Json LocalRuntime::detectHardware() {
         if (result.ok()) {
             std::istringstream stream(result.output);
             std::string line;
-            auto trim = [](std::string value) {
+            auto trim = [](const std::string& value) {
                 const size_t first = value.find_first_not_of(" \t\r\n");
                 if (first == std::string::npos) return std::string();
                 const size_t last = value.find_last_not_of(" \t\r\n");

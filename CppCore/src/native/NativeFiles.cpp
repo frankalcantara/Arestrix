@@ -257,7 +257,10 @@ Server makeFilesServer(rt::RuntimeLang lang) {
                                while (std::getline(in, line) && found < maxResults) {
                                    ++lineNo;
                                    if (lower(line).find(needle) == std::string::npos) continue;
-                                   if (line.size() > 200) line = line.substr(0, 200) + "...";
+                                   if (line.size() > 200) {
+                                       line.resize(200);
+                                       line += "...";
+                                   }
                                    out << relPath(ctx.workspaceRoot, it->path()) << ":" << lineNo << ": " << line << "\n";
                                    ++found;
                                }

@@ -20,14 +20,31 @@ namespace {
 
 long long parseIsoEpoch(const std::string& value) {
     if (value.size() < 19) return 0;
-    std::tm tm{};
-    if (std::sscanf(value.c_str(), "%d-%d-%dT%d:%d:%d",
-                    &tm.tm_year, &tm.tm_mon, &tm.tm_mday,
-                    &tm.tm_hour, &tm.tm_min, &tm.tm_sec) != 6) {
+    const auto readDigits = [&value](size_t pos, size_t count, int& out) {
+        if (pos + count > value.size()) return false;
+        int number = 0;
+        for (size_t i = 0; i < count; ++i) {
+            const char c = value[pos + i];
+            if (c < '0' || c > '9') return false;
+            number = number * 10 + (c - '0');
+        }
+        out = number;
+        return true;
+    };
+    int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
+    if (value[4] != '-' || value[7] != '-' || value[10] != 'T' ||
+        value[13] != ':' || value[16] != ':' ||
+        !readDigits(0, 4, year) || !readDigits(5, 2, month) || !readDigits(8, 2, day) ||
+        !readDigits(11, 2, hour) || !readDigits(14, 2, minute) || !readDigits(17, 2, second)) {
         return 0;
     }
-    tm.tm_year -= 1900;
-    tm.tm_mon -= 1;
+    std::tm tm{};
+    tm.tm_year = year - 1900;
+    tm.tm_mon = month - 1;
+    tm.tm_mday = day;
+    tm.tm_hour = hour;
+    tm.tm_min = minute;
+    tm.tm_sec = second;
 #ifdef _WIN32
     return static_cast<long long>(_mkgmtime(&tm));
 #else
@@ -54,7 +71,10 @@ std::string oneLine(std::string value, size_t maxChars) {
     for (char& ch : value) {
         if (ch == '\n' || ch == '\r') ch = ' ';
     }
-    if (value.size() > maxChars) value = value.substr(0, maxChars) + "...";
+    if (value.size() > maxChars) {
+        value.resize(maxChars);
+        value += "...";
+    }
     return value;
 }
 

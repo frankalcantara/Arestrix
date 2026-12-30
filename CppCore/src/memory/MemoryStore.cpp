@@ -1,3 +1,4 @@
+#include "platform/Process.hpp"
 #include "MemoryStore.hpp"
 #include "MemoryCatalog.hpp"
 #include "MemoryPredicates.hpp"
@@ -8,11 +9,13 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <system_error>
 #include <filesystem>
 #include <map>
 #include <set>
@@ -27,6 +30,15 @@ namespace taskforge {
 namespace memory {
 
 namespace {
+
+int64_t parseInt64OrZero(const char* text) {
+    if (!text || !*text) return 0;
+    int64_t value = 0;
+    const char* end = text + std::strlen(text);
+    const auto parsed = std::from_chars(text, end, value);
+    if (parsed.ec != std::errc{} || parsed.ptr != end) return 0;
+    return value;
+}
 
 // Versao do esquema de conhecimento/telemetria. E2=2 (consulted/
 // invalid_citations); E4=3 (memory_evidence autocontida); E11=4
@@ -2698,8 +2710,8 @@ std::string MemoryStore::recordEdge(const std::string& scopeId, const std::strin
         linked = recordLineage(scopeId, "edge", insertedId, "claim", claimKey);
     }
     if (!linked && !sourceRef.empty()) {
-        linked = recordLineage(scopeId, "edge", insertedId,
-                               sourceKind.empty() ? "source" : sourceKind, sourceRef);
+        recordLineage(scopeId, "edge", insertedId,
+                      sourceKind.empty() ? "source" : sourceKind, sourceRef);
     }
     if (!txn.commit(&txnError)) {
         lastError_ = txnError;
@@ -2853,7 +2865,7 @@ std::vector<MemoryLesson> MemoryStore::getLessonsForDomains(
     sql += ") ORDER BY e.confidence DESC, e.recorded_at DESC, e.id DESC";
     Stmt st;
     std::string error;
-    if (!prepare(db_, sql.c_str(), st, error)) {
+    if (!prepare(db_, sql, st, error)) {
         lastError_ = error;
         return out;
     }
@@ -2978,10 +2990,10 @@ std::string MemoryStore::recordEpisode(const MemoryEpisodeRecord& episode) {
     bindText(st.stmt, 15, cleanEvidence.dump());
     bindText(st.stmt, 16, cleanSignals.dump());
     sqlite3_bind_int64(st.stmt, 17, static_cast<sqlite3_int64>(redactions));
-    const char* abArm = std::getenv("ARESTRIX_AB_ARM");
+    const char* abArm = ::taskforge::platform::getEnvCStr("ARESTRIX_AB_ARM");
     bindText(st.stmt, 18, abArm ? abArm : "");
-    const char* abRep = std::getenv("ARESTRIX_AB_REPETITION");
-    sqlite3_bind_int64(st.stmt, 19, abRep ? std::atoll(abRep) : 0);
+    const char* abRep = ::taskforge::platform::getEnvCStr("ARESTRIX_AB_REPETITION");
+    sqlite3_bind_int64(st.stmt, 19, abRep ? parseInt64OrZero(abRep) : 0);
     bindText(st.stmt, 20, nowIso());
     bindText(st.stmt, 21, cleanMetadata.dump());
     bindText(st.stmt, 22, episode.intentTemplateHash);
@@ -3106,10 +3118,10 @@ std::string MemoryStore::recordValidation(const MemoryValidationRecord& validati
     sqlite3_bind_double(st.stmt, 9, validation.score);
     bindText(st.stmt, 10, reasons.dump());
     bindNullableText(st.stmt, 11, validation.artifactHash);
-    const char* abArm = std::getenv("ARESTRIX_AB_ARM");
+    const char* abArm = ::taskforge::platform::getEnvCStr("ARESTRIX_AB_ARM");
     bindText(st.stmt, 12, abArm ? abArm : "");
-    const char* abRep = std::getenv("ARESTRIX_AB_REPETITION");
-    sqlite3_bind_int64(st.stmt, 13, abRep ? std::atoll(abRep) : 0);
+    const char* abRep = ::taskforge::platform::getEnvCStr("ARESTRIX_AB_REPETITION");
+    sqlite3_bind_int64(st.stmt, 13, abRep ? parseInt64OrZero(abRep) : 0);
     bindText(st.stmt, 14, now);
     if (stepRetry(st.stmt) != SQLITE_DONE) {
         lastError_ = sqlite3_errmsg(db_);
@@ -3438,7 +3450,7 @@ std::vector<MemoryEmbeddingRecord> MemoryStore::listEmbeddings(const std::string
     std::string sql = "SELECT object_type,object_id,model,dim,vector,content_hash,COALESCE(domain,''),"
                       "COALESCE(fingerprint,''),created_at FROM memory_embedding WHERE scope_id=? AND model=?";
     if (!fingerprint.empty()) sql += " AND fingerprint=?";
-    if (!prepare(db_, sql.c_str(), st, error)) {
+    if (!prepare(db_, sql, st, error)) {
         lastError_ = error;
         return out;
     }
@@ -3477,7 +3489,7 @@ size_t MemoryStore::embeddingCount(const std::string& scopeId, const std::string
     std::string error;
     std::string sql = "SELECT COUNT(*) FROM memory_embedding WHERE scope_id=? AND model=?";
     if (!fingerprint.empty()) sql += " AND fingerprint=?";
-    if (!prepare(db_, sql.c_str(), st, error)) {
+    if (!prepare(db_, sql, st, error)) {
         lastError_ = error;
         return 0;
     }
@@ -5437,10 +5449,10 @@ bool MemoryStore::recordHit(const std::string& scopeId, const std::string& runId
     sqlite3_bind_int(st.stmt, 7, injected ? 1 : 0);
     sqlite3_bind_int(st.stmt, 8, used ? 1 : 0);
     bindText(st.stmt, 9, outcome);
-    const char* abArm = std::getenv("ARESTRIX_AB_ARM");
+    const char* abArm = ::taskforge::platform::getEnvCStr("ARESTRIX_AB_ARM");
     bindText(st.stmt, 10, abArm ? abArm : "");
-    const char* abRep = std::getenv("ARESTRIX_AB_REPETITION");
-    sqlite3_bind_int64(st.stmt, 11, abRep ? std::atoll(abRep) : 0);
+    const char* abRep = ::taskforge::platform::getEnvCStr("ARESTRIX_AB_REPETITION");
+    sqlite3_bind_int64(st.stmt, 11, abRep ? parseInt64OrZero(abRep) : 0);
     bindText(st.stmt, 12, nowIso());
     if (stepRetry(st.stmt) != SQLITE_DONE) {
         lastError_ = sqlite3_errmsg(db_);
@@ -5537,10 +5549,10 @@ int MemoryStore::recordConsultedHits(const std::string& scopeId, const std::stri
         bindText(insert.stmt, 4, nodeId);
         bindText(insert.stmt, 5, ref.id);
         bindText(insert.stmt, 6, ref.kind.empty() ? "memory" : ref.kind);
-        const char* abArm = std::getenv("ARESTRIX_AB_ARM");
+        const char* abArm = ::taskforge::platform::getEnvCStr("ARESTRIX_AB_ARM");
         bindText(insert.stmt, 7, abArm ? abArm : "");
-        const char* abRep = std::getenv("ARESTRIX_AB_REPETITION");
-        sqlite3_bind_int64(insert.stmt, 8, abRep ? std::atoll(abRep) : 0);
+        const char* abRep = ::taskforge::platform::getEnvCStr("ARESTRIX_AB_REPETITION");
+        sqlite3_bind_int64(insert.stmt, 8, abRep ? parseInt64OrZero(abRep) : 0);
         bindText(insert.stmt, 9, nowIso());
         if (stepRetry(insert.stmt) == SQLITE_DONE) {
             ++changed;
@@ -6599,10 +6611,10 @@ bool MemoryStore::recordUsage(const MemoryUsageRecord& usage) {    std::lock_gua
     sqlite3_bind_int64(st.stmt, 15, usage.memoryEnabled);
     sqlite3_bind_int64(st.stmt, 16, usage.retries);
     bindText(st.stmt, 17, usage.outcome);
-    const char* abArm = std::getenv("ARESTRIX_AB_ARM");
+    const char* abArm = ::taskforge::platform::getEnvCStr("ARESTRIX_AB_ARM");
     bindText(st.stmt, 18, abArm ? abArm : "");
-    const char* abRep = std::getenv("ARESTRIX_AB_REPETITION");
-    sqlite3_bind_int64(st.stmt, 19, abRep ? std::atoll(abRep) : 0);
+    const char* abRep = ::taskforge::platform::getEnvCStr("ARESTRIX_AB_REPETITION");
+    sqlite3_bind_int64(st.stmt, 19, abRep ? parseInt64OrZero(abRep) : 0);
     bindText(st.stmt, 20, nowIso());
     if (stepRetry(st.stmt) != SQLITE_DONE) {
         lastError_ = sqlite3_errmsg(db_);
@@ -6710,7 +6722,7 @@ taskforge::Json MemoryStore::recurrenceReport(const std::string& scopeId, const 
         "COALESCE(intent_template_hash,'') FROM memory_episode "
         "WHERE scope_id=? AND kind LIKE 'agent_%'" +
         std::string(since.empty() ? "" : " AND created_at>=?") + " ORDER BY rowid";
-    if (prepare(db_, episodeSql.c_str(), st, error)) {
+    if (prepare(db_, episodeSql, st, error)) {
         bindText(st.stmt, 1, scopeId);
         if (!since.empty()) bindText(st.stmt, 2, since);
         while (stepRetry(st.stmt) == SQLITE_ROW) {
@@ -8732,7 +8744,7 @@ std::vector<std::string> MemoryStore::edgeIdsForLenses(
     sql += ")";
     Stmt st;
     std::string error;
-    if (!prepare(db_, sql.c_str(), st, error)) return out;
+    if (!prepare(db_, sql, st, error)) return out;
     bindText(st.stmt, 1, scopeId);
     for (size_t i = 0; i < lensNames.size(); ++i) {
         bindText(st.stmt, static_cast<int>(i + 2), lensNames[i]);
@@ -8830,7 +8842,7 @@ std::vector<MemoryFacetRecord> MemoryStore::listFacets(const std::string& scopeI
     sql += " ORDER BY entity_id,lens_id";
     Stmt st;
     std::string error;
-    if (!prepare(db_, sql.c_str(), st, error)) return out;
+    if (!prepare(db_, sql, st, error)) return out;
     bindText(st.stmt, 1, scopeId);
     int index = 2;
     if (!entityId.empty()) bindText(st.stmt, index++, entityId);
@@ -9102,7 +9114,7 @@ std::vector<MemoryPathRecord> MemoryStore::listPaths(const std::string& scopeId,
     sql += " ORDER BY p.task_type,p.id";
     Stmt st;
     std::string error;
-    if (!prepare(db_, sql.c_str(), st, error)) return out;
+    if (!prepare(db_, sql, st, error)) return out;
     bindText(st.stmt, 1, scopeId);
     if (!state.empty()) bindText(st.stmt, 2, state);
     std::vector<MemoryPathRecord> rows;

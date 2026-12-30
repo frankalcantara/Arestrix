@@ -1,3 +1,4 @@
+#include "platform/Process.hpp"
 #include "rt/CallGraph.hpp"
 #include "rt/Interaction.hpp"
 #include "rt/NodeInput.hpp"
@@ -54,7 +55,7 @@ std::string outputSlug(const std::string& name) {
 }
 
 int envLimit(const char* name, int fallback) {
-    const char* value = std::getenv(name);
+    const char* value = ::taskforge::platform::getEnvCStr(name);
     if (!value || !*value) return fallback;
     try {
         return std::stoi(value);

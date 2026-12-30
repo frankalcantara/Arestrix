@@ -75,7 +75,7 @@ std::string applyTemplate(std::string body, const std::string& label, const Json
 
 fs::path resolveBundledCatalog() {
     std::error_code ec;
-    if (const char* env = std::getenv("ARESTRIX_LIBRARY_CATALOG"); env && *env) {
+    if (const char* env = ::taskforge::platform::getEnvCStr("ARESTRIX_LIBRARY_CATALOG"); env && *env) {
         fs::path candidate(env);
         if (fs::is_regular_file(candidate, ec)) return candidate;
     }
@@ -129,7 +129,7 @@ const Json& bundledRoot() {
 
 fs::path resolveBundledMcpCatalog() {
     std::error_code ec;
-    if (const char* env = std::getenv("ARESTRIX_MCP_CATALOG"); env && *env) {
+    if (const char* env = ::taskforge::platform::getEnvCStr("ARESTRIX_MCP_CATALOG"); env && *env) {
         fs::path candidate(env);
         if (fs::is_regular_file(candidate, ec)) return candidate;
     }
