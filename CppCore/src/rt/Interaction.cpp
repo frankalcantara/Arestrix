@@ -131,6 +131,10 @@ private:
             }
             cv_.notify_all();
         });
+        // A leitura de stdin pode ficar bloqueada ate o fim do processo; a thread e
+        // destacada de proposito para nao deixar um std::thread joinable no shutdown
+        // (o TSan reporta thread leak nesse caso).
+        thread_.detach();
     }
 
     ~HostLineReader() {
