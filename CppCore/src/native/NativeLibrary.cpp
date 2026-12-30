@@ -79,7 +79,7 @@ rt::ToolResult payloadResult(Json payload, const LockedCatalog& locked) {
 }
 
 rt::ToolResult fail(RuntimeLang lang, const std::string& pt, const std::string& en) {
-    return rt::ToolResult{rt::langPick(lang, pt.c_str(), en.c_str()), true};
+    return rt::ToolResult{rt::langPick(lang, pt, en), true};
 }
 
 Tool makeListTool(RuntimeLang lang) {

@@ -13,6 +13,7 @@
 #include <string>
 
 #include "libraries/LibraryMcpServer.hpp"
+#include "platform/Process.hpp"
 
 namespace fs = std::filesystem;
 
@@ -31,7 +32,7 @@ fs::path projectRootFromArgs(int argc, char** argv) {
         }
     }
     if (root.empty()) {
-        if (const char* env = std::getenv("ARESTRIX_PROJECT_ROOT"); env && *env) root = env;
+        if (const char* env = ::taskforge::platform::getEnvCStr("ARESTRIX_PROJECT_ROOT"); env && *env) root = env;
     }
     if (root.empty()) {
         std::error_code ec;

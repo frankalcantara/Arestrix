@@ -25,7 +25,7 @@ Json prop(const char* type, const std::string& description) {
     return Json{{"type", type}, {"description", description}};
 }
 
-Json objectSchema(Json properties, std::vector<std::string> required = {}) {
+Json objectSchema(Json properties, const std::vector<std::string>& required = {}) {
     Json schema = Json::object();
     schema["type"] = "object";
     schema["properties"] = std::move(properties);
