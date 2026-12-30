@@ -40,6 +40,7 @@
   },
   "dependencies": {
     "@hpcc-js/wasm": "^2.36.0",
+    "exceljs": "^4.4.0",
     "lucide": "^1.70.0",
     "monaco-editor": "^0.57.0",
     "three": "^0.187.0"

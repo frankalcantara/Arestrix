@@ -22,8 +22,20 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 TP = ROOT / "third_party"
 
 # SPDX permitidos (compativeis com MIT). OFL-1.1 so para fontes (ver FONT_ONLY).
-ALLOWED = {"MIT", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "Zlib", "BSL-1.0", "0BSD", "Unlicense", "CC0-1.0", "blessing"}   # blessing = dominio publico do SQLite
+ALLOWED = {"MIT", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "Zlib", "BSL-1.0", "0BSD", "Unlicense", "CC0-1.0", "blessing", "BlueOak-1.0.0"}   # blessing = dominio publico do SQLite; BlueOak-1.0.0 e permissiva
 FONT_ONLY = {"OFL-1.1"}
+
+# Variacoes historicas de nome de licenca que equivalem a uma licenca ja permitida.
+LICENSE_ALIASES = {
+    "MIT/X11": "MIT",
+}
+
+# Pacotes antigos cujo registry npm omite o campo `license`, mas cuja licenca foi auditada.
+# buffers@0.1.1 (dependencia transitiva de exceljs -> unzipper -> binary): o repositorio
+# original foi removido, mas o registro Debian node-buffers 0.1.1-2 documenta MIT.
+NPM_LICENSE_OVERRIDES = {
+    "buffers": "MIT",
+}
 
 # Componente -> (SPDX declarado, arquivo de licenca, trecho esperado no texto da licenca)
 COMPONENTS = {
@@ -108,6 +120,7 @@ def allowed_expr(expr):
         return any(allowed_expr(p) for p in expr.split(" OR "))
     if " AND " in expr:
         return all(allowed_expr(p) for p in expr.split(" AND "))
+    expr = LICENSE_ALIASES.get(expr, expr)
     return expr in ALLOWED
 
 
@@ -121,9 +134,10 @@ def check_npm():
         if not key or meta.get("dev"):
             continue
         count += 1
-        lic = meta.get("license", "")
+        name = key.split("node_modules/")[-1]
+        lic = meta.get("license", "") or NPM_LICENSE_OVERRIDES.get(name, "")
         if not lic or not allowed_expr(lic):
-            bad.append(f"{key.split('node_modules/')[-1]} ({lic or 'sem licenca'})")
+            bad.append(f"{name} ({lic or 'sem licenca'})")
     for b in bad:
         fail(f"dependencia npm de producao com licenca nao permitida: {b}")
     if not bad:

@@ -43,6 +43,7 @@ accepted by the user before download.
 | Package | Version | License | Role |
 | :--- | :--- | :--- | :--- |
 | [`@hpcc-js/wasm`](https://www.npmjs.com/package/@hpcc-js/wasm) | `2.35.3` | Apache-2.0 | Graphviz/WASM support. |
+| [`exceljs`](https://www.npmjs.com/package/exceljs) | `4.4.0` | MIT | Local Excel workbook parsing and analysis. |
 | [`lucide`](https://www.npmjs.com/package/lucide) | `0.453.0` | ISC | Icon set. |
 | [`monaco-editor`](https://www.npmjs.com/package/monaco-editor) | `0.57.0` | MIT | Code editor component. |
 | [`three`](https://www.npmjs.com/package/three) | `0.169.0` | MIT | 3D canvas rendering. |
