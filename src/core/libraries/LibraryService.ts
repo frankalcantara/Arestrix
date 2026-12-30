@@ -1,8 +1,13 @@
 import type { IMcpServerConfig, INodeSkill } from '../types.ts';
 import { sanitizeEnvReferences } from '../env/EnvironmentManager.ts';
-import { BUILTIN_LIBRARY_SKILLS } from './BuiltinLibraryCatalog.ts';
+import {
+  BUILTIN_LIBRARY_SKILLS,
+  getBundledFactoryAssetById,
+  getBundledFactoryAssets
+} from './BuiltinLibraryCatalog.ts';
 import { WorkspaceManager } from '../workspace/WorkspaceManager.ts';
 import type { IWorkspaceApprovedSkill } from '../workspace/types.ts';
+import { McpLedgerService } from '../skills/McpLedgerService.ts';
 import { LibraryRegistry } from './LibraryRegistry.ts';
 import { LibraryAuditGate } from './LibraryAuditGate.ts';
 import { LibraryStore } from './LibraryStore.ts';
@@ -74,7 +79,9 @@ export class LibraryService {
     private readonly gate: LibraryAuditGate = LibraryAuditGate.getInstance(),
     private readonly store: LibraryStore = new LibraryStore(workspace),
     private readonly githubSource: GitHubSourceAdapter = GitHubSourceAdapter.getInstance()
-  ) {}
+  ) {
+    this.ensureBundledAssetsPresent();
+  }
 
   public static getInstance(): LibraryService {
     if (!LibraryService.instance) {
@@ -85,9 +92,66 @@ export class LibraryService {
 
   public async hydrate(scope: LibraryScope = 'workspace', projectId?: string): Promise<boolean> {
     const state = await this.store.load(scope, projectId);
-    if (!state) return false;
+    if (!state) {
+      this.ensureBundledAssetsPresent();
+      return false;
+    }
     this.registry.restore(state, false);
+    this.ensureBundledAssetsPresent();
     return true;
+  }
+
+  /**
+   * Recarrega o snapshot do Workspace substituindo o estado em memoria. Usado
+   * quando outra superficie (por exemplo o MCP nativo/stdio) grava
+   * `.workspace/libraries.json` durante a sessao.
+   */
+  public async reloadFromWorkspace(scope: LibraryScope = 'workspace', projectId?: string): Promise<boolean> {
+    const state = await this.store.load(scope, projectId);
+    if (!state) {
+      this.ensureBundledAssetsPresent();
+      return false;
+    }
+    this.registry.restore(state, true);
+    this.ensureBundledAssetsPresent();
+    return true;
+  }
+
+  private ensureBundledAssetsPresent(): void {
+    if (typeof this.registry.ensureBuiltinAssets === 'function') {
+      this.registry.ensureBuiltinAssets();
+    }
+  }
+
+  /**
+   * Retorna um clone imutável de fábrica de um asset embutido (`library-arestrix`),
+   * imune a mutações feitas em tempo de execução.
+   */
+  public getInstallDefaultAsset(assetId: string): ILibraryAsset | null {
+    return getBundledFactoryAssetById(assetId, BUILTIN_LIBRARY_ID);
+  }
+
+  /**
+   * Restaura um asset embutido individual para o estado original de instalação.
+   */
+  public async restoreBuiltinAsset(assetId: string): Promise<ILibraryAsset | null> {
+    const factoryAsset = this.getInstallDefaultAsset(assetId);
+    if (!factoryAsset) return null;
+    const saved = this.registry.upsertAsset(factoryAsset);
+    if (!saved) return null;
+    await this.persist('workspace');
+    return saved;
+  }
+
+  /**
+   * Remove assets não-embutidos/customizados de `library-arestrix`, restaura
+   * todas as skills embutidas e os 322 vértices de agentes para `available`, e persiste.
+   */
+  public async resetBuiltinLibrary(): Promise<{ restoredCount: number; removedCount: number }> {
+    const factoryAssets = getBundledFactoryAssets(BUILTIN_LIBRARY_ID);
+    const result = this.registry.resetBuiltinAssets(factoryAssets);
+    await this.persist('workspace');
+    return result;
   }
 
   public async persist(scope: LibraryScope = 'workspace', projectId?: string): Promise<boolean> {
@@ -297,6 +361,10 @@ export class LibraryService {
       name,
       description: source.description,
       category: source.category,
+      domain: source.domain,
+      subdomain: source.subdomain,
+      bundledInProduct: source.bundledInProduct,
+      origin: source.origin ? { ...source.origin } : undefined,
       version: source.version,
       license: source.license,
       audit,
@@ -324,29 +392,86 @@ export class LibraryService {
   }
 
   /**
-   * Atualiza o conteúdo de um derivado. Assets de biblioteca são imutáveis:
+   * Atualiza o conteúdo e os metadados de um asset derivado ou criado pelo usuário
+   * em biblioteca local editável. Assets de biblioteca embutida ou externa são imutáveis:
    * para editar um asset original, use `deriveAsset` primeiro.
    */
   public async updateDerivedAsset(
     assetId: string,
-    payloadPatch: Partial<ILibraryAssetPayload>
+    payloadPatch: Partial<ILibraryAssetPayload>,
+    metadataPatch?: Partial<Pick<ILibraryAsset, 'name' | 'description' | 'domain' | 'subdomain' | 'category' | 'version' | 'license' | 'changelog'>>
   ): Promise<{ ok: boolean; asset?: ILibraryAsset; reason?: string }> {
     const current = this.registry.getAsset(assetId);
     if (!current) return { ok: false, reason: 'Asset não encontrado.' };
-    if (!current.derivedFrom) {
+    if (current.libraryId === 'library-arestrix' || this.registry.get(current.libraryId)?.isBuiltin) {
+      return { ok: false, reason: 'Ativos da Biblioteca Arestrix são imutáveis. Copie para Minha biblioteca antes de editar.' };
+    }
+    if (!current.derivedFrom && current.provenance?.authority !== 'user') {
       return { ok: false, reason: 'Assets de biblioteca são imutáveis. Crie um derivado para editar.' };
     }
 
+    const nextName = metadataPatch?.name?.trim() || current.name;
+    const nextDescription = metadataPatch?.description !== undefined ? metadataPatch.description.trim() : current.description;
+    const nextDomain = metadataPatch?.domain !== undefined ? (metadataPatch.domain.trim() || undefined) : current.domain;
+    const nextSubdomain = metadataPatch?.subdomain !== undefined ? (metadataPatch.subdomain.trim() || undefined) : current.subdomain;
+    const nextCategory = metadataPatch?.category !== undefined ? (metadataPatch.category.trim() || current.category) : current.category;
+    const nextVersion = metadataPatch?.version !== undefined ? (metadataPatch.version.trim() || current.version) : current.version;
+    const nextLicense = metadataPatch?.license !== undefined
+      ? (normalizeLicense(metadataPatch.license.trim()) !== 'NOASSERTION' ? normalizeLicense(metadataPatch.license.trim()) : metadataPatch.license.trim() || current.license)
+      : current.license;
+    const nextChangelog = metadataPatch?.changelog !== undefined ? (metadataPatch.changelog.trim() || undefined) : current.changelog;
+
     const payload = this.mergePayload(current.payload, payloadPatch);
-    const audit = this.auditPayload(current.id, current.name, current, payload);
+    if (payload.kind === 'mcp') {
+      if (payload.env) payload.env = sanitizeEnvReferences(payload.env);
+      if (payload.headers) payload.headers = sanitizeEnvReferences(payload.headers);
+    } else if (payload.kind === 'agent-template' || payload.kind === 'pipeline') {
+      payload.template.name = nextName;
+      payload.template.description = nextDescription;
+      payload.template.category = nextCategory;
+      payload.template.domain = nextDomain;
+      payload.template.subdomain = nextSubdomain;
+      payload.template.version = nextVersion;
+    }
+
+    const candidate: ILibraryAsset = {
+      ...current,
+      name: nextName,
+      description: nextDescription,
+      domain: nextDomain,
+      subdomain: nextSubdomain,
+      category: nextCategory,
+      version: nextVersion,
+      license: nextLicense,
+      changelog: nextChangelog,
+      payload
+    };
+
+    const audit = this.auditPayload(current.id, nextName, candidate, payload);
     const decision = this.gate.canInstall(audit, { allowCaution: true, strict: false });
     if (!decision.ok) return { ok: false, reason: decision.reason };
 
+    const now = new Date().toISOString();
+    const contentChanged = audit.hash !== current.audit.hash || nextVersion !== current.version;
+    let history = current.history ? [...current.history] : undefined;
+    if (contentChanged) {
+      const previous = history || [];
+      if (!previous.some(release => release.version === current.version && release.hash === current.audit.hash)) {
+        previous.push({
+          version: current.version,
+          hash: current.audit.hash,
+          at: current.updatedAt,
+          note: current.changelog
+        });
+      }
+      history = [...previous, { version: nextVersion, hash: audit.hash, at: now, note: nextChangelog || 'Atualização via editor de ativo.' }];
+    }
+
     const updated: ILibraryAsset = {
-      ...current,
-      payload,
+      ...candidate,
       audit,
-      updatedAt: new Date().toISOString()
+      history,
+      updatedAt: now
     };
     const saved = this.registry.upsertAsset(updated);
     if (!saved) return { ok: false, reason: 'Não foi possível salvar o derivado.' };
@@ -488,6 +613,12 @@ export class LibraryService {
         ? 'Pipeline empacotado como agente visual.'
         : 'Template de vértice importado do catálogo.'),
       category: template.category || (isPipeline ? 'Agentes' : 'Plugins Customizados'),
+      domain: template.domain ?? existing?.domain,
+      subdomain: template.subdomain ?? existing?.subdomain,
+      bundledInProduct: template.bundledInProduct ?? existing?.bundledInProduct,
+      origin: template.origin
+        ? JSON.parse(JSON.stringify(template.origin))
+        : (existing?.origin ? JSON.parse(JSON.stringify(existing.origin)) : undefined),
       version,
       license,
       audit,
@@ -937,6 +1068,10 @@ export class LibraryService {
         name: asset.name,
         description: asset.description,
         category: asset.category,
+        domain: asset.domain,
+        subdomain: asset.subdomain,
+        bundledInProduct: asset.bundledInProduct,
+        origin: asset.origin ? { ...asset.origin } : undefined,
         version: asset.version,
         license: asset.license,
         audit,
@@ -1115,6 +1250,28 @@ export class LibraryService {
       path = `${directories.mcps}/${asset.id}.json`;
       const ok = await this.writeWorkspaceFile(path, JSON.stringify(config, null, 2));
       if (!ok) return { ok: false, reason: 'Não foi possível gravar o servidor MCP no Workspace.' };
+
+      const ledger = McpLedgerService.getInstance();
+      const tools = Array.isArray(config.cachedTools) ? config.cachedTools : [];
+      ledger.recordAudit({
+        hash: asset.audit.hash,
+        serverId: asset.id,
+        name: asset.name,
+        transport: config.transport,
+        verdict: asset.audit.verdict,
+        riskScore: asset.audit.riskScore,
+        auditedAt: asset.audit.auditedAt || new Date().toISOString(),
+        auditedBy: 'ArestrixLibraryService',
+        scannerVersion: asset.audit.policyVersion || 'mcp-scanner-v1',
+        findingsCount: asset.audit.findings.length,
+        findings: [...asset.audit.findings],
+        warnings: [...asset.audit.warnings],
+        checklist: [],
+        toolCount: tools.length,
+        toolNames: tools.map(t => t.name).filter(Boolean),
+        provenance: asset.derivedFrom ? 'external-custom' : 'workspace-curated'
+      });
+      void ledger.syncToWorkspace();
     }
 
     this.registry.upsertAsset({ ...asset, status: 'installed', updatedAt: new Date().toISOString() });
@@ -1195,19 +1352,20 @@ export class LibraryService {
       };
     }
 
-    if (current.kind === 'agent-template') {
-      const templatePatch = (patch && patch.kind === 'agent-template' ? patch : {}) as Partial<typeof current>;
+    if (current.kind === 'agent-template' || current.kind === 'pipeline') {
+      const templatePatch = (patch && patch.kind === current.kind ? patch : {}) as Partial<typeof current>;
+      const nextTemplate = JSON.parse(JSON.stringify(templatePatch.template || current.template));
+      if (current.template.origin && !nextTemplate.origin) {
+        nextTemplate.origin = JSON.parse(JSON.stringify(current.template.origin));
+      }
+      if (current.template.domain && !nextTemplate.domain) nextTemplate.domain = current.template.domain;
+      if (current.template.subdomain && !nextTemplate.subdomain) nextTemplate.subdomain = current.template.subdomain;
+      if (current.template.bundledInProduct !== undefined && nextTemplate.bundledInProduct === undefined) {
+        nextTemplate.bundledInProduct = current.template.bundledInProduct;
+      }
       return {
-        kind: 'agent-template',
-        template: JSON.parse(JSON.stringify(templatePatch.template || current.template))
-      };
-    }
-
-    if (current.kind === 'pipeline') {
-      const pipelinePatch = (patch && patch.kind === 'pipeline' ? patch : {}) as Partial<typeof current>;
-      return {
-        kind: 'pipeline',
-        template: JSON.parse(JSON.stringify(pipelinePatch.template || current.template))
+        kind: current.kind,
+        template: nextTemplate
       };
     }
 
@@ -1282,6 +1440,10 @@ export class LibraryService {
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 32) || source.kind;
+    if (source.kind === 'mcp') {
+      const shortSlug = slug.slice(0, 38) || 'mcp';
+      return `mcp-user-${shortSlug}-${Date.now().toString(36)}`.slice(0, 64);
+    }
     return `asset-${libraryId}-${source.kind}-${slug}-${Date.now().toString(36)}`;
   }
 
