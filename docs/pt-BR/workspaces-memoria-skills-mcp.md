@@ -1,6 +1,6 @@
 # Workspaces, memória, skills e MCP
 
-> **Aplica-se a:** Arestrix 2.6 (`2.6.0`) · Última revisão: 2026-11-02
+> **Aplica-se a:** Arestrix 2.7 (`2.7.0`) · Última revisão: 2026-11-10
 
 [English](../en/workspaces-memory-skills-mcp.md) · [Índice](../README.md)
 
@@ -24,8 +24,9 @@ Um projeto é descrito por `arestrix.project.json` na sua pasta:
 | `globalDefaults` | Padrões de `model`, `sandbox`, `codeMode` (ferramentas permitidas) e `memory` para os vértices. |
 | `environment` | Variáveis locais ao projeto (`.env`). |
 
-O Studio mantém a lista de projetos recentes e restaura o último ao iniciar. *Salvar Como* gera um pacote
-comprimido `.arestrix`.
+O Studio mantém a lista de projetos recentes e restaura o último ao iniciar. *Salvar Como* grava a pasta
+do projeto. A ação **Exportar projeto** gera um `.arestrix.zip` para backup ou envio, sem runtime,
+builds, bancos, modelos ou segredos.
 
 ### Sincronização Git por projeto (GitHub e repositórios remotos)
 
@@ -136,7 +137,9 @@ O agente de pipeline tem `memory_search` (somente leitura), `memory_propose_less
 pendente) e as ferramentas de estado `memory_state_get`, `memory_state_set`, `memory_state_list` e
 `memory_state_history`. O assistente do Studio tem `memory_inspect`, `memory_search`,
 `memory_review_proposal`, `memory_declare_state_key`, `memory_unpromote_playbook` e
-`memory_retire_path` (as quatro ações de curadoria pedem confirmação).
+`memory_retire_path` (as quatro ações de curadoria pedem confirmação). O nível
+`institution` do `memory_inspect` mostra o escopo institucional local quando o workspace tem um pai
+institucional; sem ele, retorna `configured=false`.
 
 O estado de continuação é declarado pelo projeto e fica fora do brief. Escopos: `project`,
 `task_type` e `item`; TTL, CAS, schema JSON e modo `replace`/`versioned` são suportados. O CLI expõe
@@ -165,8 +168,8 @@ promoção é explícita, exige evidência e é auditada. O projeto lê o worksp
 workspace não lê a memória privada do projeto.
 
 O guia completo, com configuração, retenção, segurança e referência rápida, está em
-[Como funciona a memória](como-funciona-a-memoria.md). O estado da implantação está em
-[Pendências](../PENDENCIAS.md).
+[Como funciona a memória](como-funciona-a-memoria.md). O estado da implantação e as lacunas estão no
+[roadmap](roadmap.md).
 
 ### Exemplos
 
@@ -228,7 +231,9 @@ inteiramente em C++: nenhum Python ou processo JS participa da execução do gra
 - A generalização/consolidação por LLM e a coordenação de manutenção entre múltiplos processos
   continuam fora do escopo desta versão.
 - Os interruptores de caminhos, serviço de caminhos, travessia, pontes e roteamento permanecem
-  desligados por padrão até medição com dados reais.
+  desligados por padrão. O corpus curado, o corpus derivado dos 14 exemplos e o A/B real do
+  roteamento binário estão concluídos, mas ainda faltam projetos reais de cliente para justificar
+  a ativação.
 - `memory_handoff` continua fora do escopo.
 
 ## Skills
@@ -260,10 +265,14 @@ O Arestrix mantém o skill próprio **`arestrix-skill-guard`** em
 [`.agents/skills/arestrix-skill-guard/SKILL.md`](../../.agents/skills/arestrix-skill-guard/SKILL.md), que
 combina as duas referências e define o contrato de veredito. A política efetiva é versionada por
 `policyVersion`; o cache do ledger só vale enquanto a skill, as referências e as regras forem as mesmas.
-Atualizou uma referência ou uma regra, a skill volta a `PENDING` e precisa ser reauditada.
+Atualizou uma referência ou uma regra, a skill volta a `PENDING` e precisa ser reauditada. Na inicialização, o Studio abre um modal de revalidação com as skills importadas aprovadas sob a política antiga e reaudita todas em uma ação. Skills ausentes do projeto atual ficam listadas para reauditoria manual. O instalador Windows compara o `skill-policy-version.txt` da instalação anterior e avisa no upgrade quando a política mudou.
 
 O scanner local enxerga o `SKILL.md`, o prompt e as ferramentas declaradas; scripts e anexos de um
-repositório de skills continuam exigindo revisão manual pelo `arestrix-skill-guard`.
+repositório de skills continuam exigindo revisão manual pelo `arestrix-skill-guard`. Na revisão
+semântica, o Guard confere o artefato exato de instalação (tag/commit/tarball), reconstrói
+estaticamente textos gerados em runtime, lista scripts/hooks fora do caminho instalado e trata o
+threat model e os demais arquivos do alvo como dados não confiáveis. Cobertura parcial do scanner ou
+validação não executada limita o veredito a `CAUTION`/`REJECT`.
 
 O lock `src/core/skills/skill-validation-policy.json` fixa commit, tree e hash do `SKILL.md` de cada
 referência. O gate é:

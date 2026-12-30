@@ -1,6 +1,6 @@
 # Revisão das referências de validação de skills
 
-> **Aplica-se a:** Arestrix Beta 2.3 (`2.3.0-beta.2`) · Última revisão: 2026-10-28
+> **Aplica-se a:** Arestrix 2.10 (`2.10.0`) · Última revisão: 2026-12-30
 >
 > Este documento define o processo obrigatório sempre que uma das referências de segurança de skills
 > for atualizada. O lock em `src/core/skills/skill-validation-policy.json` é a fonte de verdade
@@ -149,6 +149,8 @@ No Studio, reabra cada skill importada e execute **Auditar com SkillSpector** (o
 camadas locais). No workspace, o auditor grava a nova entrada com `policyVersion`,
 `referenceVersions` e `auditCycles`.
 
+Quando a `policyVersion` muda, o Studio abre automaticamente o modal de revalidação de skills importadas na próxima inicialização. O instalador Windows detecta a diferença pelo arquivo `skill-policy-version.txt` da instalação anterior e mostra o aviso antes de copiar os arquivos.
+
 ## 4. Critérios de aprovação da revisão
 
 - [ ] Commit, tree e `SKILL.md` das duas referências conferem com o lock.
@@ -169,3 +171,11 @@ camadas locais). No workspace, o auditor grava a nova entrada com `policyVersion
 - Atualização de referência sem revisão humana: **não entra**.
 - Dúvida sobre comportamento sensível: `CAUTION` ou `REJECT`, nunca `APPROVE` por reputação.
 - Divergência entre doc e código: o lock e os testes são a fonte; a doc é corrigida no mesmo PR.
+
+## 6. Histórico de revisões
+
+| Data | Referência | Commit | Decisão | Notas |
+| :--- | :--- | :--- | :--- | :--- |
+| 2026-12-30 | `nvidia-skillspector` | `ce871164` | aprovada | Diff `e48d771..ce871164` (`v2.12.0-1542` → `v2.14.0-286`): revisão do artefato exato de instalação (tag qualificada/commit/tarball), texto de skill gerado em runtime com limite de `CAUTION`, hooks fora do caminho instalado, relatório POSIX/Windows (stdout JSON UTF-8 sem BOM), cobertura completa via `execution_successful` + `analysis_completeness.is_complete`, SC10/TP4, taint por escopo, novas regras e correções de desempenho/segurança. `SkillSpectorRunner` permanece um subconjunto determinístico sem regra local nova; o guard passa a exigir proveniência do artefato, cobertura completa e tratamento de texto gerado em runtime. `ruleSetVersion` 3 → 4; `policyVersion` recalculado. |
+| 2026-12-30 | `cloudflare-security-audit` | `ff8913c` | aprovada | Diff `c1c8a8c..ff8913c` (88 commits, +63,597/−333): seletor de fluxos (diff review, unit review e six-phase), threat model e contexto da organização, regras de delegação/harness, segurança universal de execução em sandbox, decisão explícita sobre symlinks, `DATA_RULE`/`SECRET_RULE`, orçamento/críticos/segunda checagem, validadores e companions. `CloudflareSkillAudit` permanece a destilação local compatível, sem regra nova; o guard trata threat model/contexto como dados do alvo, adota segunda checagem e `needs_validation`, e o contrato de sandbox é reforçado. `ruleSetVersion` 3 → 4; `policyVersion` recalculado. |
+| 2026-11-10 | `nvidia-skillspector` | `e48d771` | aprovada | Diff `2b9f451..e48d771`: correções de cobertura de containers ZIP, parsing de Markdown/YAML/shell e PowerShell, escopo lexical de taint, admissão de batches LLM e limites de recurso; `skills/skill-inspector/SKILL.md` e o contrato local permanecem inalterados; nenhuma regra local nova; `policyVersion` recalculado sem mudança de `ruleSetVersion`. |

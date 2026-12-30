@@ -1,9 +1,9 @@
 # Gate de release e artefatos
 
-> **Fase 5A.** Esta é a camada de validação reproduzível antes do empacotamento e da assinatura.
-> O instalador Windows em Inno Setup e o workflow SignPath Foundation estão implementados; aprovação
-> da conta SignPath, validação em máquina limpa, pacote Linux, CI Linux e catálogo remoto assinado
-> continuam pendentes; veja o [roadmap](roadmap.md).
+> **Fase 5A/5B1/5B2.** Esta é a camada de validação reproduzível antes do empacotamento.
+> O instalador Windows em Inno Setup e o pacote Debian Linux estão implementados; o tarball portátil
+> e o `.deb` foram gerados e validados em Ubuntu 24.04 (WSL2) em 2026-11-13. Validação em máquina
+> limpa Windows, AppImage e catálogo remoto assinado continuam pendentes; veja o [roadmap](roadmap.md).
 
 ## 1. Prepare uma árvore limpa
 
@@ -100,9 +100,16 @@ Ele executa `arestrix-cli version` e `arestrix-cli project validate` em um exemp
 Árvore limpa é exigida por padrão.
 
 O arquivo gerado é `release/arestrix-<version>-<platform>-<arch>.zip` no Windows ou `.tar.gz` no
-Linux/macOS; `--format both` cria os dois. O pacote portátil **não** inclui MSVC/GCC. Para compilar
-pipelines no destino ainda é necessário um compilador C++20 e o Visual C++ Redistributable no
-Windows.
+Linux/macOS; no Linux, `--format both` cria o tarball e o `.deb`. O pacote portátil **não** inclui
+MSVC/GCC. Para compilar pipelines no destino ainda é necessário um compilador C++20 e o Visual C++
+Redistributable no Windows.
+
+No Linux, o pacote `arestrix-<versão>-linux-x64.tar.gz` foi gerado, verificado com
+`sha256sum -c`, extraído em `/tmp` e validado fora do checkout com `arestrix-cli version`,
+`project validate` em `examples/01-svg-agente` e checagem de `SHA256SUMS` (Ubuntu 24.04/WSL2,
+2026-11-13). A janela do Studio exige GTK 3 e WebKitGTK 4.1; no Linux ela tenta o WebView
+primeiro e usa o navegador padrão como fallback quando essas bibliotecas não estão presentes.
+CLI, gateway e runtime local em CPU funcionam sem essas bibliotecas.
 
 ## 3.2 Deploy portátil automatizado (Windows)
 
@@ -110,8 +117,10 @@ O `.github/workflows/deploy.yml` compila e publica o pacote portátil pelo GitHu
 
 - um push para a `main` atualiza o pré-release contínuo
   [`latest`](https://github.com/frankalcantara/Arestrix/releases/tag/latest);
-- o push de uma tag `v*` publica ou atualiza o release daquela tag;
+- o push de uma tag `v*` publica ou atualiza um release estável daquela tag;
 - a execução manual segue a branch/tag selecionada.
+
+A pasta de staging grava `skill-policy-version.txt`. No upgrade, o instalador compara o arquivo com o da instalação anterior e mostra um aviso quando a política de skills mudou; em seguida, o Studio abre o modal de revalidação das skills importadas.
 
 O workflow roda o gate canônico (`release_check.py --skip-e2e`), gera o ZIP e o instalador Inno Setup
 com `package_release.py --installer`, e anexa ao release o arquivo, `.zip.sha256`, `*-setup.exe`,
@@ -120,7 +129,8 @@ pasta extraída roda em qualquer diretório (`start-arestrix.bat`); não é nece
 desenvolvimento.
 
 Pull requests rodam o gate de pré-merge no `.github/workflows/ci.yml`: quality/checks estáticos,
-Vitest + build do Studio, CTest nativo no Windows e CTest nativo no Linux. Os quatro jobs são
+Vitest + build do Studio, CTest nativo no Windows e build/CTest/empacotamento `.deb` no Linux. Os
+seis jobs (`quality`, `frontend`, `native-windows`, `native-linux`, `lockfile` e `zizmor`) são
 required status checks na `main`, e o Dependabot mantém npm, GitHub Actions e submódulos Git
 atualizados. Os ponteiros de submódulo só mudam por pull request revisado: o workflow semanal
 `Submodule updates` compara cada gitlink com o branch do upstream e abre o
@@ -165,36 +175,49 @@ A validação local em Windows 11 x64 cobriu o preflight do ambiente (todos os i
 detectados), instalação silenciosa com relatório no log do setup, atalho de desktop padrão e sua
 exclusão com `/MERGETASKS="!desktopicon"`, atalhos do Menu Iniciar, registro em `App Paths`, upgrade
 sobre a instalação anterior preservando arquivos/projetos do usuário e desinstalação completa.
-Instalação em máquina limpa, assinatura e Intune/SCCM ainda estão pendentes; o instalador é incluído
-na pré-release, mas ainda não é um artefato de release totalmente validado.
+Instalação em máquina limpa e Intune/SCCM ainda estão pendentes; o instalador é incluído
+no release, mas ainda não é um artefato de release totalmente validado.
 
-## 4. Assinatura com SignPath Foundation
+## 3.4 Pacote Debian (fase 5B2 Linux)
 
-O Arestrix está configurado para assinatura de código via [SignPath Foundation](https://signpath.org).
-O certificado é emitido para a **SignPath Foundation**, então o Windows exibe `SignPath Foundation`
-como publisher. Os critérios e a política estão em [CODE_SIGNING.md](../../CODE_SIGNING.md); a
-configuração da conta e do repositório está em [signpath/README.md](../../signpath/README.md).
+No Linux, o pacote Debian é gerado a partir da mesma pasta de staging:
 
-O workflow de deploy possui etapas opcionais controladas por `SIGNPATH_ENABLED=true` e por uma tag
-`v*`. Pushes na `main` continuam publicando o pré-release `latest` sem assinatura, então a aprovação
-manual só é necessária em releases tagueadas. As etapas:
+```bash
+python3 scripts/package_release.py --format deb
+# ou, junto com o tarball:
+python3 scripts/package_release.py --format both
+```
 
-1. enviam os quatro executáveis sem assinatura e solicitam a assinatura;
-2. aguardam a aprovação manual no SignPath, baixam e verificam os binários assinados;
-3. regeneram o manifesto de release com os hashes assinados;
-4. geram o ZIP portátil e o instalador a partir dos binários assinados;
-5. enviam o setup para uma segunda solicitação de assinatura, verificam e reescrevem o sidecar `.sha256`.
+A saída é `release/arestrix_<versão>_amd64.deb` (versões pré-release trocam `-` por `~`, como manda
+a convenção Debian), com sidecar `.sha256`. O pacote:
 
-Variáveis necessárias: `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`,
-`SIGNPATH_SIGNING_POLICY_SLUG`, `SIGNPATH_BINARIES_ARTIFACT_CONFIG_SLUG` e
-`SIGNPATH_INSTALLER_ARTIFACT_CONFIG_SLUG`. O token fica no secret `SIGNPATH_API_TOKEN`.
+- instala o layout portátil em `/usr/lib/arestrix` (Studio, CLI, gateway, memória, UI, runtime,
+  exemplos, headers e documentação);
+- cria symlinks `arestrix`, `arestrix-cli`, `arestrix-gateway` e `arestrix-memory` em `/usr/bin`;
+- adiciona `/usr/share/applications/arestrix.desktop` e ícones hicolor de 16 a 256 px;
+- instala `copyright`, `changelog.Debian.gz` e links para README, CHANGELOG e SBOM em
+  `/usr/share/doc/arestrix`;
+- declara `Depends: libc6 (>= 2.38), libstdc++6 (>= 13), libgcc-s1` e recomenda
+  `libgtk-3-0t64 | libgtk-3-0`, `libwebkit2gtk-4.1-0` e `g++ | clang`. O empacotador lê os símbolos
+  GLIBC/GLIBCXX dos binários e recusa gerar o pacote se o `control` declarar menos do que eles
+  exigem.
 
-O desinstalador gerado pelo Inno continua sem assinatura por enquanto, porque a GitHub Action da
-SignPath é assíncrona; isso está documentado em [signpath/README.md](../../signpath/README.md).
+Instalação local:
 
-## 4.1 Alternativa: assinatura local com PFX/thumbprint
+```bash
+sudo apt install ./release/arestrix_2.10.0_amd64.deb
+arestrix-cli version
+```
 
-Depois do gate aprovado, assine os executáveis com um certificado corporativo local:
+No CI, o job `native-linux` compila o frontend, gera o manifesto e roda o mesmo empacotamento em
+cada pull request. A validação local cobre `dpkg-deb --info`, `dpkg-deb -x`, execução de
+`arestrix-cli`/`arestrix-memory` e `project validate` na árvore extraída, conferência dos symlinks e
+`desktop-file-validate`. A instalação real com `apt`/`dpkg` em máquina limpa e o AppImage ainda estão
+pendentes.
+
+## 4. Alternativa: assinatura local com PFX/thumbprint
+
+O release automatizado publica artefatos sem assinatura. O script abaixo é uma etapa manual opcional para organizações que possuem certificado de assinatura de código próprio. Depois do gate aprovado, assine os executáveis com um certificado corporativo local:
 
 ```powershell
 $env:ARESTRIX_SIGN_PFX = "C:\secrets\arestrix.pfx"
@@ -207,10 +230,9 @@ Como alternativa, use `ARESTRIX_SIGN_THUMBPRINT` para um certificado instalado e
 
 ## 5. Fora da fase 5A
 
-- Aprovação da conta/projeto SignPath Foundation e primeira release assinada (workflow implementado).
 - Instalador Windows Inno Setup implementado (5B2 parcial; validação em máquina limpa, upgrade,
-  uninstall, instalação silenciosa e Intune/SCCM ainda pendentes) e pacote Linux (5B2).
-- Certificado/HSM próprio da empresa e assinatura do desinstalador do Inno.
+  uninstall, instalação silenciosa e Intune/SCCM ainda pendentes), pacote Linux portátil em
+  `.tar.gz` e pacote Debian `.deb` validados; AppImage não implementado.
 - E2E no caminho automatizado de release e matriz de CI no macOS.
 - Catálogo remoto assinado (Ed25519/minisign) e hospedagem.
 

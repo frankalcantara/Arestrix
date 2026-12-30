@@ -46,13 +46,26 @@ const context = {
 
 describe('PropertiesData', () => {
   it('builds the three scopes with their expected sections', () => {
-    expect(buildPropertiesScopeConfig('studio', context).sections.map(s => s.id)).toEqual(['general', 'studio-model', 'credentials', 'integrations', 'libraries', 'advanced']);
-    expect(buildPropertiesScopeConfig('workspace', context).sections.map(s => s.id)).toEqual(['general', 'catalogs', 'libraries', 'sandbox', 'security', 'memory', 'advanced']);
-    expect(buildPropertiesScopeConfig('project', context).sections.map(s => s.id)).toEqual(['general', 'pipelines', 'defaults', 'compression', 'libraries', 'environment', 'git', 'runner', 'advanced']);
+    expect(buildPropertiesScopeConfig('studio', context).sections.map(s => s.id)).toEqual(['general', 'studio-model', 'credentials', 'git-account', 'integrations', 'libraries', 'advanced']);
+    expect(buildPropertiesScopeConfig('workspace', context).sections.map(s => s.id)).toEqual(['general', 'catalogs', 'libraries', 'sandbox', 'security', 'runner', 'memory', 'advanced']);
+    expect(buildPropertiesScopeConfig('project', context).sections.map(s => s.id)).toEqual(['general', 'pipelines', 'defaults', 'memory', 'compression', 'libraries', 'environment', 'git', 'runner', 'advanced']);
   });
 
-  it('projects the context compression section with safe defaults and the CCR location', () => {
+  it('projects the project memory scenario and advanced gate fields', () => {
     const project = buildPropertiesScopeConfig('project', context);
+    const memory = project.sections.find(section => section.id === 'memory');
+    expect(memory).toBeDefined();
+    expect(memory!.content).toContain('data-property-input="memoryScenario"');
+    expect(memory!.content).toContain('Consultar e Decidir');
+    expect(memory!.content).toContain('data-property-input="memoryGateMode"');
+    expect(memory!.content).toContain('data-property-input="memoryGateProvider"');
+    expect(memory!.content).toContain('data-property-input="memoryGateModel"');
+    expect(memory!.content).toContain('data-property-input="memoryClaimAgent"');
+    expect(memory!.content).toContain('properties-project-memory-claim-agent');
+    expect(memory!.content).toContain('data-property-input="memoryEnabled"');
+  });
+
+  it('projects the context compression section with safe defaults and the CCR location', () => {    const project = buildPropertiesScopeConfig('project', context);
     const compression = project.sections.find(section => section.id === 'compression');
     expect(compression).toBeDefined();
     expect(compression!.content).toContain('data-property-input="compressionEnabled"');
@@ -76,6 +89,45 @@ describe('PropertiesData', () => {
     const credentials = studio.sections.find(section => section.id === 'credentials');
     expect(credentials).toBeDefined();
     expect(credentials?.content).toContain('Nenhum valor secreto');
+  });
+
+  it('expõe o runner corporativo nas Propriedades do Workspace', () => {
+    const workspace = buildPropertiesScopeConfig('workspace', context);
+    const runner = workspace.sections.find(section => section.id === 'runner');
+    expect(runner).toBeDefined();
+    expect(runner?.content).toContain('data-property-input="runnerPkgFormat"');
+    expect(runner?.content).toContain('data-property-input="runnerVaultProvider"');
+    expect(runner?.content).toContain('data-property-input="runnerSigAlgorithm"');
+    expect(runner?.content).toContain('value="windows-credential-vault"');
+    expect(runner?.content).toContain('value="ed25519"');
+  });
+
+  it('expõe a conta Git global nas Propriedades do Studio', () => {
+    const contextWithGit = {
+      ...context,
+      gitStatus: {
+        gitInstalled: true,
+        gitVersion: '2.51.0',
+        userName: 'Frank Coelho de Alcantara',
+        userEmail: 'usuario@example.com',
+        accountUsername: 'frankalcantara',
+        isIdentityConfigured: true,
+        gcmAccounts: ['frankalcantara'],
+        isRepo: false,
+        hasUncommittedChanges: false
+      },
+      saveStudioGit: async () => true
+    } as unknown as IPropertiesContext;
+
+    const studio = buildPropertiesScopeConfig('studio', contextWithGit);
+    const git = studio.sections.find(section => section.id === 'git-account');
+
+    expect(git).toBeDefined();
+    expect(git?.content).toContain('data-property-input="userName"');
+    expect(git?.content).toContain('data-property-input="userEmail"');
+    expect(git?.content).toContain('frankalcantara');
+    expect(git?.actions?.some(action => action.id === 'studio.git-login')).toBe(true);
+    expect(typeof git?.save).toBe('function');
   });
 
   it('expõe criação de bibliotecas e cadastro de fontes nas Propriedades', () => {

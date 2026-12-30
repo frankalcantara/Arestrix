@@ -11,6 +11,7 @@
 
 #include <exception>
 #include <filesystem>
+#include <set>
 #include <string>
 
 namespace taskforge {
@@ -67,6 +68,10 @@ std::string runAgent(const std::string& nodeId, const std::string& label, const 
                      const std::string& inputContext = "",
                      const std::string& deliveredMemoryJson = "");
 
+// Fase 4: remove dos blocos de prompt/historico os marcadores e ids de itens
+// entregues que foram removidos da memoria durante a execucao.
+void redactMemoryMarkers(std::string& text, const std::set<std::string>& ids);
+
 // Executa um vertice de interacao humana. No 2B1 o canal e o arquivo indicado por
 // ARESTRIX_INTERACTION_ANSWERS (CLI --answers); sem canal, falha fechado (ou usa
 // defaultAnswers quando onTimeout = default). Devolve o resultado como JSON.
@@ -78,7 +83,8 @@ std::string runInteraction(const std::string& nodeId, const std::string& label,
 // resposta e gravada em .arestrix/out/<nodeId>.txt e devolvida ao fluxo.
 // Lanca std::runtime_error se a chamada falhar (nao ha agente para tratar o erro).
 std::string runFlowCall(const std::string& nodeId, const std::string& label,
-                        const std::string& sourceJson, const std::string& fixedInput);
+                        const std::string& sourceJson, const std::string& fixedInput,
+                        const std::string& pipelineInputsJson = "{}");
 
 // Espera as chamadas assincronas ainda pendentes antes de encerrar o processo.
 // O main gerado chama isto; subflows nativos nao chamam (evita espera aninhada).
@@ -108,6 +114,9 @@ struct CompletionResult {
     bool ok = false;
     std::string text;
     std::string error;
+    long long inTokens = 0;
+    long long outTokens = 0;
+    long long cachedTokens = 0;
 };
 
 CompletionResult completeText(const CompletionRequest& req);

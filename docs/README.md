@@ -19,7 +19,6 @@
 | Run without the UI (CI, servers) | [`arestrix-cli`](en/arestrix-cli.md) | [`arestrix-cli`](pt-BR/arestrix-cli.md) |
 | Workspaces, memory, skills and MCP | [Workspaces, memory and MCP](en/workspaces-memory-skills-mcp.md) | [Workspaces, memória e MCP](pt-BR/workspaces-memoria-skills-mcp.md) |
 | How memory works in detail | [How memory works](en/how-memory-works.md) | [Como funciona a memória](pt-BR/como-funciona-a-memoria.md) |
-| Project-wide pending items | [Pending items](en/pending.md) | [Pendências](PENDENCIAS.md) |
 | Tour the interface | [Interface](en/interface.md) | [Interface](pt-BR/interface.md) |
 | Build, test and contribute | [Development](en/development.md) | [Desenvolvimento](pt-BR/desenvolvimento.md) |
 | Visual identity | [Brand](en/brand.md) | [Marca](pt-BR/marca.md) |
@@ -37,9 +36,11 @@
 | Document | Description |
 | :--- | :--- |
 | [Test audit log](quality/test-audit-log.md) | Chronological test rounds, category breakdown and integrity audits (in Portuguese). |
-| [Beta 2.3 test plan](quality/beta2.3-test-plan.md) | Registered Beta 2.3 scope, pending installer/signing/CI work and the mandatory test matrix (in Portuguese). |
+| [Release 2.8 test plan](quality/release-test-plan.md) | Current release matrix, automated evidence and remaining acceptance tests (in Portuguese). |
+| [Tracy profiling plan](quality/tracy-profiling-plan.md) | Optional Tracy build, generated-code/core instrumentation and the assisted optimization loop (in Portuguese). |
+| [Memory test results](en/memory-test-results.md) · [Resultados dos testes de memória](pt-BR/resultados-testes-memoria.md) | Baseline, E20 regression, live parity/value A/B, `memory.gate` and advanced-switch measurements, with limitations and evidence. |
+| [MemoryGate A/B](quality/memory-gate-ab.md) | Memory policy gate (`off`/`shadow`/`enforce`), provider-agnostic decision and A/B results (in Portuguese). |
 | [Security and governance model](security/governance.md) | Credential handling, integrity verification, sandboxing and deployment boundaries. |
-| [Code signing policy](../CODE_SIGNING.md) | SignPath Foundation signing, roles, artifact scope and verification. |
 | [Privacy policy](../PRIVACY.md) | Local data, network access and third-party services. |
 | [Dependency advisories](security/dependency-advisories.md) | Known npm advisories, exposure analysis and mitigation status. |
 | [Release gate and artifacts](en/release.md) · [Gate de release](pt-BR/release.md) | Reproducible validation, SHA-256 manifest and SBOM before distribution. |

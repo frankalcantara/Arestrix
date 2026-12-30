@@ -1,6 +1,6 @@
 # Getting started
 
-> **Applies to:** Arestrix 2.6 (`2.6.0`) · Last reviewed: 2026-11-02
+> **Applies to:** Arestrix 2.7 (`2.7.0`) · Last reviewed: 2026-11-10
 
 [Português](../pt-BR/primeiros-passos.md) · [Index](../README.md)
 
@@ -80,7 +80,7 @@ or `~/.config/arestrix/env` on Linux) and never passes them through a shell.
 | `anthropic` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com` |
 | `google` | `GEMINI_API_KEY` | Gemini OpenAI-compatible endpoint |
 | `mistral` | `MISTRAL_API_KEY` | `https://api.mistral.ai/v1` |
-| `jev` | `JEV_API_KEY` (optional) | `JEV_BASE_URL` is **required** (any OpenAI-compatible server) |
+| `jev` | `JEV_API_KEY` (optional) | `JEV_BASE_URL`, default `https://api.typesafe.ai`; the MemoryGate uses the typed `/v1/systemone` adapter, while agent vertices still need an OpenAI-compatible server |
 | `local` | `LOCAL_LLM_API_KEY` (optional) | `LOCAL_LLM_BASE_URL`, default `http://localhost:11434/v1` (Ollama, llama.cpp, vLLM) |
 
 Any endpoint can be overridden with `<PROVIDER>_BASE_URL`.
@@ -243,10 +243,18 @@ pwsh scripts/sign-windows.ps1
 Alternatively, use `ARESTRIX_SIGN_THUMBPRINT` for a certificate in the `My` store. The script also accepts
 `-RuntimePath` to sign a runtime staged for distribution. No secret is written to the repository.
 
+For open-source distribution, **SignPath Foundation** offers free Authenticode signing for projects
+that meet its open-source terms (the publisher shown is SignPath Foundation). **Certum Open Source
+Code Signing** is a low-cost paid option (from €49) that shows your name but forbids commercial use.
+A self-signed certificate is free but is not trusted by Windows SmartScreen on other machines, and
+Sigstore does not provide Windows Authenticode trust. Commercial builds should use an OV/EV
+code-signing certificate or **Azure Trusted Signing** (paid), and should always timestamp the
+signature (the script already uses a timestamp server).
+
 Runtime upgrades are controlled by the embedded manifest: when Arestrix moves to a new version, the new
 `llama.cpp` build is downloaded, verified and older versions are removed. A signed remote catalog
 (Ed25519/minisign) still depends on a key pair and hosting decision; until then the catalog is embedded in the
-signed application binary.
+application binary.
 
 The pinned binary manifest lives at `CppCore/runtime/llama.manifest.json` and uses official
 `llama.cpp b11669`, which already includes the native `llama-server` router mode (`--models-preset`).

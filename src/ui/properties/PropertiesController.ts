@@ -3,6 +3,7 @@ import { Graph } from '../../core/Graph.ts';
 import { ProjectManager } from '../../core/ProjectManager.ts';
 import { WorkspaceManager } from '../../core/workspace/WorkspaceManager.ts';
 import { DEFAULT_PIPELINE_DEFAULTS } from '../../core/types.ts';
+import { GitSyncManager, type IGitStatusResult } from '../../core/git/GitSyncManager.ts';
 import { LibraryRegistry, type LibraryScope } from '../../core/libraries/LibraryRegistry.ts';
 import { LibraryService } from '../../core/libraries/LibraryService.ts';
 import { ProjectLibraryStore } from '../../core/libraries/ProjectLibraryStore.ts';
@@ -17,6 +18,8 @@ import { StudioModelStore } from '../../core/settings/StudioModelStore.ts';
 import { StudioCredentialsStore } from '../../core/settings/StudioCredentialsStore.ts';
 import { WorkspaceSettingsStore } from '../../core/settings/WorkspaceSettingsStore.ts';
 import { sanitizeEnvReferences } from '../../core/env/EnvironmentManager.ts';
+import { memoryScenarioPreset, type MemoryScenarioId } from '../../core/memory/MemoryScenarios.ts';
+import { claimAgentTargetFromForm } from '../../core/memory/MemoryConfig.ts';
 import type { IProjectSettings, IStudioCredentialsSnapshot, IStudioModelSettings, IStudioSettings, IWorkspaceSettings } from '../../core/settings/types.ts';
 import { PropertiesWindow } from './PropertiesWindow.ts';
 import { buildPropertiesScopeConfig, type IPropertiesContext } from './PropertiesData.ts';
@@ -40,6 +43,7 @@ export class PropertiesController {
   private readonly libraryService = LibraryService.getInstance();
   private readonly projectLibraryStore = new ProjectLibraryStore();
   private workspaceSettings?: IWorkspaceSettings;
+  private gitManager?: GitSyncManager;
 
   constructor(
     graph: Graph,
@@ -56,9 +60,12 @@ export class PropertiesController {
       saveStudio: values => this.saveStudio(values),
       saveStudioModel: values => this.saveStudioModel(values),
       saveStudioCredentials: values => this.saveStudioCredentials(values),
+      saveStudioGit: values => this.saveStudioGit(values),
       saveWorkspace: values => this.saveWorkspace(values),
+      saveWorkspaceRunner: values => this.saveWorkspaceRunner(values),
       saveProject: values => this.saveProject(values),
       saveProjectDefaults: values => this.saveProjectDefaults(values),
+      saveProjectMemory: values => this.saveProjectMemory(values),
       saveProjectCompression: values => this.saveProjectCompression(values),
       saveProjectEnvironment: values => this.saveProjectEnvironment(values),
       saveLibraries: (scope, values) => this.saveLibraries(scope, values),
@@ -68,6 +75,11 @@ export class PropertiesController {
     this.projectStore = new ProjectSettingsStore(projectManager, graph);
   }
 
+  private getGitManager(): GitSyncManager {
+    if (!this.gitManager) this.gitManager = GitSyncManager.getInstance();
+    return this.gitManager;
+  }
+
   public async show(scope: PropertiesScope, sectionId?: string): Promise<void> {
     try {
       await this.libraryService.hydrate('workspace');
@@ -75,9 +87,18 @@ export class PropertiesController {
       // O arquivo nativo é opcional; o registro local continua disponível.
     }
     const settings = await this.loadSettings();
+    let gitStatus: IGitStatusResult | undefined;
+    if (scope === 'studio') {
+      try {
+        gitStatus = await this.getGitManager().getStatus();
+      } catch {
+        // O status do Git é opcional; a seção mostra o estado indisponível.
+      }
+    }
     const config = buildPropertiesScopeConfig(scope, {
       ...this.context,
       settings,
+      gitStatus,
       canvasBackground: this.viewport?.getCanvasBackground?.()
     });
     let window = this.windows.get(scope);
@@ -156,6 +177,81 @@ export class PropertiesController {
     });
   }
 
+  private async saveStudioGit(values: Record<string, string>): Promise<boolean> {
+    const name = (values.userName || '').trim();
+    const email = (values.userEmail || '').trim();
+    const result = await this.getGitManager().setSystemIdentity(name, email);
+    if (!result.ok) {
+      globalEventBus.emit('notification:show', {
+        title: t('git_sync.os_identity_title', 'Identidade no Sistema Operacional (Git Config)'),
+        message: result.error || t('git_sync.identity_saved_error', 'Falha ao gravar identidade no SO.'),
+        severity: 'error'
+      });
+      return false;
+    }
+    globalEventBus.emit('notification:show', {
+      title: t('git_sync.os_identity_title', 'Identidade no Sistema Operacional (Git Config)'),
+      message: t('git_sync.identity_saved_success', 'Identidade gravada no Sistema Operacional com sucesso!'),
+      severity: 'success'
+    });
+    return true;
+  }
+
+  private async launchGitLogin(): Promise<void> {
+    const result = await this.getGitManager().launchGcmLogin('github');
+    globalEventBus.emit('notification:show', {
+      title: t('git_sync.gcm_title', 'Autenticação & Cofre de Senhas do SO'),
+      message: result.ok
+        ? t('git_sync.login_success', 'Autenticação no SO concluída com sucesso!')
+        : (result.error || t('git_sync.login_error', 'Processo de login encerrado ou pendente no SO.')),
+      severity: result.ok ? 'success' : 'error'
+    });
+    await this.show('studio', 'git-account');
+  }
+
+  private async saveWorkspaceRunner(values: Record<string, string>): Promise<boolean> {
+    const settings = this.workspaceSettings || await this.workspaceStore.load();
+    const format = values.runnerPkgFormat === 'msi-installer' || values.runnerPkgFormat === 'msix-package'
+      ? values.runnerPkgFormat
+      : 'standalone-folder';
+    const vaultProvider = values.runnerVaultProvider === 'azure-key-vault' ||
+      values.runnerVaultProvider === 'hybrid' ||
+      values.runnerVaultProvider === 'none'
+      ? values.runnerVaultProvider
+      : 'windows-credential-vault';
+    const azureAuth = values.runnerAkvAuth === 'service-principal' ? 'service-principal' : 'managed-identity';
+    settings.runner = {
+      packaging: {
+        ...settings.runner.packaging,
+        format,
+        appId: values.runnerPkgAppId || settings.runner.packaging.appId,
+        publisher: values.runnerPkgPublisher || settings.runner.packaging.publisher,
+        createDesktopShortcut: values.runnerPkgDesktop === 'true',
+        createStartMenuShortcut: values.runnerPkgStartMenu === 'true'
+      },
+      vault: {
+        ...settings.runner.vault,
+        provider: vaultProvider,
+        azureKeyVaultUrl: values.runnerAkvUrl || '',
+        azureAuthMethod: azureAuth,
+        secretPrefix: values.runnerSecretPrefix || 'Arestrix_',
+        autoPurgeMemory: true,
+        fallbackToEnvironment: true
+      },
+      signature: {
+        ...settings.runner.signature,
+        enabled: true,
+        algorithm: values.runnerSigAlgorithm === 'hmac-sha256' ? 'hmac-sha256' : 'ed25519',
+        keyId: values.runnerSigKeyId || 'corp-signing-key-1',
+        issuer: values.runnerSigIssuer || 'Arestrix Enterprise Security',
+        requiredForExecution: true
+      }
+    };
+    const saved = await this.workspaceStore.save(settings);
+    if (saved) this.workspaceSettings = settings;
+    return saved;
+  }
+
   private async saveWorkspace(values: Record<string, string>): Promise<boolean> {
     // Uma janela pode salvar sandbox + segurança no mesmo clique. Reaproveita o
     // snapshot carregado para que a segunda seção não desfaça a primeira caso o
@@ -197,10 +293,11 @@ export class PropertiesController {
   private async saveProjectDefaults(values: Record<string, string>): Promise<boolean> {
     const tools = ['write', 'edit', 'read', 'bash', 'validate_svg']
       .filter(tool => values[`tool_${tool}`] === 'true');
-    const memory = {
-      enabled: values.memoryEnabled === 'true',
-      persistent: values.memoryPersistent === 'true'
-    };
+    const loaded = await this.projectStore.load();
+    const currentMemory = (loaded.defaults?.memory || {}) as Record<string, any>;
+    const memory = { ...currentMemory };
+    if (values.memoryEnabled !== undefined) memory.enabled = values.memoryEnabled === 'true';
+    if (values.memoryPersistent !== undefined) memory.persistent = values.memoryPersistent === 'true';
     return this.projectStore.saveDefaults({
       model: {
         provider: (values.provider || 'deepseek') as any,
@@ -217,6 +314,62 @@ export class PropertiesController {
       } as any,
       memory: memory as any
     });
+  }
+
+  private async saveProjectMemory(values: Record<string, string>): Promise<boolean> {
+    const loaded = await this.projectStore.load();
+    const current = (loaded.defaults?.memory || {}) as Record<string, any>;
+    const scenario = values.memoryScenario as MemoryScenarioId | 'custom' | undefined;
+    const preset = scenario && scenario !== 'custom' ? memoryScenarioPreset(scenario) : {};
+    const base = (scenario && scenario !== 'custom' ? preset : current) as Record<string, any>;
+    const clamp = (value: number, min: number, max: number, fallback: number) => {
+      if (!Number.isFinite(value)) return fallback;
+      return Math.max(min, Math.min(max, Math.floor(value)));
+    };
+    const gateMode = values.memoryGateMode || base.gate?.mode || current.gate?.mode || 'off';
+    const gate = {
+      ...(current.gate || {}),
+      ...(base.gate || {}),
+      mode: ['off', 'brief', 'shadow', 'enforce'].includes(gateMode) ? gateMode : 'off',
+      provider: (values.memoryGateProvider ?? base.gate?.provider ?? current.gate?.provider ?? '').trim(),
+      model: (values.memoryGateModel ?? base.gate?.model ?? current.gate?.model ?? '').trim(),
+      maxSearches: clamp(
+        Number(values.memoryGateMaxSearches ?? base.gate?.maxSearches ?? current.gate?.maxSearches ?? 2),
+        0, 10, 2)
+    };
+    const mode = values.memoryMode || base.mode || current.mode || 'consult';
+    const claim = typeof current.claimExtraction === 'object' && current.claimExtraction
+      ? current.claimExtraction
+      : {};
+    const claimAgent = values.memoryClaimAgent !== undefined
+      ? claimAgentTargetFromForm(values.memoryClaimAgent)
+      : claim.agent;
+    const memory = {
+      ...current,
+      ...(scenario && scenario !== 'custom' ? preset : {}),
+      enabled: values.memoryEnabled !== undefined
+        ? values.memoryEnabled === 'true'
+        : current.enabled !== false,
+      mode: ['off', 'consult', 'learn'].includes(mode) ? mode : 'consult',
+      contextBudgetTokens: clamp(
+        Number(values.memoryBudget ?? base.contextBudgetTokens ?? current.contextBudgetTokens ?? 800),
+        0, 32000, 800),
+      gate,
+      consolidationMode: values.memoryConsolidation
+        ?? base.consolidationMode
+        ?? current.consolidationMode
+        ?? 'off',
+      embeddingEnabled: values.memoryEmbeddings !== undefined
+        ? values.memoryEmbeddings === 'true'
+        : Boolean(current.embeddingEnabled),
+      localOnly: values.memoryLocalOnly !== undefined
+        ? values.memoryLocalOnly === 'true'
+        : Boolean(current.localOnly),
+      claimExtraction: values.memoryClaimExtraction === 'true'
+        ? { ...claim, enabled: true, ...(claimAgent ? { agent: claimAgent } : {}) }
+        : false
+    };
+    return this.projectStore.saveDefaults({ memory: memory as any });
   }
 
   /**
@@ -484,6 +637,14 @@ export class PropertiesController {
       void this.resetStudioPreferences();
       return;
     }
+    if (actionId === 'studio.git-login') {
+      void this.launchGitLogin();
+      return;
+    }
+    if (actionId === 'studio.open-git') {
+      void this.show('studio', 'git-account');
+      return;
+    }
     if (actionId === 'workspace.rebuild') {
       void this.rebuildWorkspace();
       return;
@@ -518,9 +679,6 @@ export class PropertiesController {
       case 'project.open-http-policy':
         globalEventBus.emit('modal:open-global-tools');
         return;
-      case 'project.open-memory-advanced':
-        globalEventBus.emit('modal:open-global-memory');
-        return;
       case 'studio.open-libraries':
       case 'studio.open-github':
         void this.show('studio', 'libraries');
@@ -529,7 +687,6 @@ export class PropertiesController {
       case 'workspace.open-github':
         void this.show('workspace', 'libraries');
         return;
-      case 'studio.open-git':
       case 'project.open-git':
         globalEventBus.emit('modal:open-git-account');
         return;

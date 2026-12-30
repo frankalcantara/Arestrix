@@ -215,6 +215,138 @@ describe('LibraryService - importação, derivação e instalação', () => {
     expect(invalid).toBeNull();
   });
 
+  it('salva pipelines como tipo de asset próprio na biblioteca', async () => {
+    const pipeline = {
+      id: 'pipeline_service_test',
+      name: 'Pipeline de Teste',
+      taskType: 'subflow' as const,
+      description: 'Pipeline empacotado',
+      inputs: [{ name: 'in', type: 'flow' as const }],
+      outputs: [{ name: 'out', type: 'flow' as const }],
+      lambdaBodyTemplate: '',
+      assetKind: 'pipeline' as const,
+      presentation: 'agent' as const,
+      presetLocked: true,
+      childGraph: {
+        version: '1.0.0',
+        metadata: { graphName: 'Pipeline de Teste' } as any,
+        nodes: [{ id: 'n1', type: 'static', position: { x: 0, y: 0 }, inputs: [], outputs: [], parameters: {} } as any],
+        edges: []
+      }
+    };
+
+    const asset = await service.saveTemplateToLibrary(pipeline, { scope: 'workspace' });
+    expect(asset?.kind).toBe('pipeline');
+    expect(asset?.payload.kind).toBe('pipeline');
+    expect(asset?.payload.kind === 'pipeline' && asset.payload.template.childGraph?.nodes?.length).toBe(1);
+    expect(asset?.category).toBe('Agentes');
+  });
+
+  it('versiona um asset quando o conteúdo muda e mantém histórico', async () => {
+    const pipeline = {
+      id: 'pipeline_version_test',
+      name: 'Pipeline Versionado',
+      taskType: 'subflow' as const,
+      description: 'Pipeline com histórico',
+      inputs: [{ name: 'in', type: 'flow' as const }],
+      outputs: [{ name: 'out', type: 'flow' as const }],
+      lambdaBodyTemplate: '',
+      assetKind: 'pipeline' as const,
+      presentation: 'agent' as const,
+      presetLocked: true,
+      childGraph: {
+        version: '1.0.0',
+        metadata: { graphName: 'Pipeline Versionado' } as any,
+        nodes: [{ id: 'n1', type: 'static', position: { x: 0, y: 0 }, inputs: [], outputs: [], parameters: {} } as any],
+        edges: []
+      }
+    };
+
+    const first = await service.saveTemplateToLibrary(pipeline, { scope: 'workspace' });
+    expect(first?.version).toBe('1.0.0');
+    expect(first?.history?.length).toBe(1);
+
+    const unchanged = await service.saveTemplateToLibrary(pipeline, { scope: 'workspace' });
+    expect(unchanged?.version).toBe('1.0.0');
+    expect(unchanged?.history?.length).toBe(1);
+
+    const changed = await service.saveTemplateToLibrary({
+      ...pipeline,
+      childGraph: {
+        ...pipeline.childGraph,
+        nodes: [
+          ...pipeline.childGraph.nodes,
+          { id: 'n2', type: 'static', position: { x: 100, y: 0 }, inputs: [], outputs: [], parameters: {} } as any
+        ]
+      }
+    }, { scope: 'workspace', changelog: 'Novo nó no pipeline.' });
+
+    expect(changed?.version).toBe('1.0.1');
+    expect(changed?.changelog).toBe('Novo nó no pipeline.');
+    expect(changed?.history?.length).toBe(2);
+    expect(changed?.history?.[0].version).toBe('1.0.0');
+    expect(changed?.history?.[1].version).toBe('1.0.1');
+    expect(changed?.audit.hash).not.toBe(first?.audit.hash);
+  });
+
+  it('normaliza a licença declarada ao salvar um template', async () => {
+    const asset = await service.saveTemplateToLibrary({
+      id: 'custom_template_license',
+      name: 'Template com Licença',
+      taskType: 'agent' as const,
+      description: 'Template com licença normalizada',
+      inputs: [{ name: 'in', type: 'flow' as const }],
+      outputs: [{ name: 'out', type: 'flow' as const }],
+      lambdaBodyTemplate: '// licença'
+    }, { scope: 'workspace', license: 'Apache 2.0' });
+
+    expect(asset?.license).toBe('Apache-2.0');
+  });
+
+  it('publica uma nova versão em um asset existente pelo assetId', async () => {
+    const pipeline = {
+      id: 'pipeline_publish_test',
+      name: 'Pipeline Publicado',
+      taskType: 'subflow' as const,
+      description: 'Pipeline para publicação',
+      inputs: [{ name: 'in', type: 'flow' as const }],
+      outputs: [{ name: 'out', type: 'flow' as const }],
+      lambdaBodyTemplate: '',
+      assetKind: 'pipeline' as const,
+      presentation: 'agent' as const,
+      presetLocked: true,
+      childGraph: {
+        version: '1.0.0',
+        metadata: { graphName: 'Pipeline Publicado' } as any,
+        nodes: [{ id: 'n1', type: 'static', position: { x: 0, y: 0 }, inputs: [], outputs: [], parameters: {} } as any],
+        edges: []
+      }
+    };
+    const first = await service.saveTemplateToLibrary(pipeline, { scope: 'workspace' });
+    expect(first).not.toBeNull();
+
+    const published = await service.saveTemplateToLibrary({
+      ...pipeline,
+      id: 'pipeline_publish_test_v2',
+      childGraph: {
+        ...pipeline.childGraph,
+        nodes: [
+          ...pipeline.childGraph.nodes,
+          { id: 'n2', type: 'static', position: { x: 100, y: 0 }, inputs: [], outputs: [], parameters: {} } as any
+        ]
+      }
+    }, {
+      assetId: first!.id,
+      scope: 'workspace',
+      changelog: 'Publicado pelo teste.'
+    });
+
+    expect(published?.id).toBe(first!.id);
+    expect(published?.version).toBe('1.0.1');
+    expect(published?.changelog).toBe('Publicado pelo teste.');
+    expect(published?.payload.kind === 'pipeline' && published.payload.template.id).toBe('pipeline_publish_test_v2');
+  });
+
   it('clona uma biblioteca e mantém vínculo com a origem', async () => {
     const imported = await service.importBuiltinSkills();
     const clone = await service.cloneLibrary('library-arestrix', 'Biblioteca Clonada', 'workspace');

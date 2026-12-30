@@ -2,8 +2,9 @@ name: CI
 
 # Pull-request validation. The Windows portable release pipeline lives in
 # deploy.yml; this workflow is the pre-merge gate (quality, frontend, native
-# Windows and native Linux). The four job names are required status checks on
-# main, so keep them stable.
+# Windows and native Linux) plus the two workflow-security gates (lockfile and
+# zizmor). All six job names are required status checks on main, so keep them
+# stable.
 
 on:
   pull_request:
@@ -27,12 +28,13 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -41,7 +43,7 @@ jobs:
         run: npm ci
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.11"
 
@@ -70,12 +72,13 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -96,12 +99,13 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.11"
 
@@ -120,17 +124,18 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.11"
 
       - name: Cache ONNX Runtime + DirectML
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: ${{ runner.temp }}/arestrix-deps/onnxruntime-directml
           key: onnxruntime-directml-ort1.24.4-dml1.15.4
@@ -151,9 +156,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
+          persist-credentials: false
 
       - name: Install native build tools
         run: |
@@ -161,16 +167,48 @@ jobs:
           sudo apt-get install -y build-essential cmake ninja-build
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.11"
+
+      # Needed by the gateway smoke test (Node script) and by the E2E
+      # harnesses. The frontend job already covers npm ci + Vitest + build.
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 24
 
       # Same C++20 build and CTest suite as Windows, using GCC/Clang on Linux.
       - name: Build and test native backend
         run: python CppCore/dev.py --test --no-frontend
 
+      # Runs the gateway on loopback against a fake OpenAI upstream: 200, 402
+      # budget enforcement, /metrics and /v1/usage.
+      - name: Gateway smoke
+        run: node scripts/gateway-smoke.mjs
+
+      # The E2E harnesses compile the generated pipelines with GCC and drive
+      # them against a local fake LLM; no provider key or network access.
+      - name: End-to-end tutorial and examples
+        run: |
+          python3 scripts/e2e_tutorial.py
+          python3 scripts/e2e_examples.py
+
+      # Validates the Debian packaging from the same native build and frontend
+      # bundle used by the release: dpkg-deb --info/-x, CLI + memory smoke
+      # tests on the extracted tree and desktop-file-validate. The package is
+      # not uploaded from pull requests.
+      - name: Debian package
+        run: |
+          sudo apt-get install -y desktop-file-utils
+          npm ci
+          npm run build
+          python3 scripts/release_manifest.py
+          python3 scripts/package_release.py --format deb
+
   # ---------------------------------------------------------------------------
   # Static & Dynamic C++ Security Analyzers (Clang-Tidy, Cppcheck, ASan, UBSan, TSan)
+  # Not required checks yet; see .github/AUTOMATION.md.
   # ---------------------------------------------------------------------------
   cpp-static-analysis:
     name: cpp-static-analysis
@@ -179,9 +217,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
+          persist-credentials: false
 
       - name: Install LLVM Clang-Tidy & Cppcheck
         run: |
@@ -189,7 +228,7 @@ jobs:
           sudo apt-get install -y clang clang-tidy cppcheck cmake ninja-build
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.11"
 
@@ -224,9 +263,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
+          persist-credentials: false
 
       - name: Install Clang and native build tools
         run: |
@@ -234,7 +274,7 @@ jobs:
           sudo apt-get install -y clang llvm cmake ninja-build
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.11"
 
@@ -254,9 +294,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
+          persist-credentials: false
 
       - name: Install Clang and native build tools
         run: |
@@ -264,7 +305,7 @@ jobs:
           sudo apt-get install -y clang llvm cmake ninja-build
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.11"
 
@@ -275,3 +316,58 @@ jobs:
           TSAN_OPTIONS: "halt_on_error=1:second_deadlock_stack=1"
         run: |
           python CppCore/dev.py --test --no-frontend --tsan --build-dir build-tsan
+
+  # Fails when .github/workflows/actions.lock is out of sync with the workflows,
+  # or when a locked pin no longer verifies upstream. Required on main: the
+  # check is read-only and fail-closed, so a stale lockfile must stop the merge
+  # rather than reach a release. It talks to the GitHub API, so if upstream is
+  # having an outage the owner bypass in AUTOMATION.md is the escape hatch.
+  lockfile:
+    name: lockfile
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      # The action pins themselves are only trustworthy if the tool that checks
+      # them is pinned too, hence --pin. Bump it by hand (see AUTOMATION.md).
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install gh-actions-lock
+        run: gh extension install github/gh-actions-lock --pin v0.4.1
+
+      - name: Verify lockfile
+        run: gh actions-lock --verify
+
+  # Static audit of the workflow definitions themselves: excessive permissions,
+  # token persistence, template injection, cache/artifact poisoning. This is the
+  # complement of `lockfile`, which only proves the action code is the code that
+  # was reviewed, not that the workflow handles tokens and PR code safely.
+  # Required on main, alongside `lockfile`; see .github/AUTOMATION.md.
+  zizmor:
+    name: zizmor
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pinned by hand, like the gh-actions-lock pin above: the linter is part of
+      # the gate, so it cannot itself float. v1.32.0 is the first release that
+      # understands actions.lock; older ones demand SHA pins instead.
+      - name: Install zizmor
+        run: pipx install zizmor==1.32.0
+
+      # Informational findings stay advisory (they are shown locally by
+      # `npm run check:workflows`); low and above fail the job.
+      - name: Audit workflows
+        run: zizmor --min-severity=low --format=github .github/workflows

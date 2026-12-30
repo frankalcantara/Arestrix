@@ -27,6 +27,7 @@
 #include <unistd.h>
 #endif
 
+#include "assistant/AssistantSession.hpp"
 #include "build/BuildService.hpp"
 #include "compiler/TaskflowGenerator.hpp"
 #include "core/Graph.hpp"
@@ -39,6 +40,7 @@
 #include "project/RunnerSecurity.hpp"
 #include "rt/MemoryFailure.hpp"
 #include "rt/McpTools.hpp"
+#include "rt/ModelRouter.hpp"
 #include "rt/compress/CodeCompressor.hpp"
 #include "rt/compress/ContentRouter.hpp"
 #include "rt/compress/LogCompressor.hpp"
@@ -133,6 +135,9 @@ void printHelp() {
         "  arestrix-cli memory report|trace|health|claims|paths|bridges|prune|purge|proposals|embeddings|reindex|consolidate|workspace|promote|unpromote|state|ab [--project <pasta>] [opcoes]\n"
         "  arestrix-cli mcp list|test|tools [id] [--project <pasta>] [--json]\n"
         "  arestrix-cli project info|validate|graphs [--project <pasta>] [--json]\n"
+        "  arestrix-cli verify-runner <runner_manifest.json> [--public-key <hex> | --public-key-file <arquivo>] [--required] [--json]\n"
+        "  arestrix-cli sign-runner <runner_manifest.json> [--key <hex> | --key-file <arquivo>] [--algorithm ed25519|hmac-sha256] [--issuer <nome>] [--key-id <id>] [--required] [--json]\n"
+        "  arestrix-cli runner-keygen [--json]\n"
         "  arestrix-cli completion powershell|bash|zsh\n"
         "  arestrix-cli version [--json]\n\n"
         "  --ci                    Equivale a --json --quiet --no-color e timeout padrao de 900s\n\n"
@@ -489,6 +494,8 @@ std::string sqliteText(sqlite3_stmt* stmt, int index) {
 int runMemory(const std::vector<std::string>& args) {
     if (args.size() < 2 || args[1] == "--help" || args[1] == "-h") {
         std::cout << "arestrix-cli memory report [--project <pasta>] [--root <pasta>] [--db <arquivo>] [--json]\n"
+                     "arestrix-cli memory brief --project <pasta> [--task-type T] [--intent texto] [--theme T] [--budget N] [--item ID] [--json]\n"
+                     "arestrix-cli memory route --pipeline <grafo> --task-type T --project <pasta> [--json]\n"
                      "arestrix-cli memory report --recurrence [--since <data>] [--min-verdict-rate N] [--min-citation-rate N] [--min-executions N] [--min-distinct-inputs N] [--min-reuse-rate N] [--json]\n"
                      "arestrix-cli memory prune  --project <pasta> [--days N] [--db <arquivo>] [--json]\n"
                      "arestrix-cli memory purge  --project <pasta> [--keep-audit] [--drop-tombstones] [--db <arquivo>] [--json]\n"
@@ -506,6 +513,9 @@ int runMemory(const std::vector<std::string>& args) {
                      "arestrix-cli memory forget (--source-version ID | --source URI) [--all-versions] [--async] [--dry-run] [--vacuum] [--reason texto] --project <pasta> [--json]\n"
                      "arestrix-cli memory sources ingest --path <arquivo-ou-pasta> [--allow-forgotten] --project <pasta> [--json]\n"
                      "arestrix-cli memory paths list|show|retire [id] --project <pasta> [--state S] [--json]\n"
+                     "arestrix-cli memory utility status|seed|rebuild|rekey --project <pasta> [--json]\n"
+                     "arestrix-cli memory audit-credit [--status S] [--report] [--run] [--dry-run] --project <pasta> [--json]\n"
+                     "arestrix-cli memory validator-audit [status|record] [--validator V] [--trace T] [--reviewer R] [--verdict accepted|rejected] --project <pasta> [--json]\n"
                      "arestrix-cli memory bridges detect --project <pasta> [--max-proposals N] [--max-per-entity N] [--json]\n"
                      "arestrix-cli memory ab validate|order|report --suite <arquivo> [--observations <arquivo>] [--repetitions N] [--seed N] [--json]\n"
                      "arestrix-cli memory ab run --suite <arquivo> --pipeline <grafo> --node <vertice> [--repetitions N] [--seed N] [--root <pasta>] [--db <arquivo>] [--json]\n"
@@ -515,12 +525,14 @@ int runMemory(const std::vector<std::string>& args) {
     }
     const std::string command = args[1];
     if (command != "report" && command != "prune" && command != "purge" && command != "proposals" &&
+        command != "brief" && command != "route" &&
         command != "embeddings" && command != "health" && command != "reindex" &&
         command != "consolidate" && command != "workspace" && command != "state" &&
         command != "ab" && command != "trace" && command != "claims" &&
         command != "paths" && command != "bridges" && command != "promote" &&
         command != "unpromote" && command != "doctor" && command != "reopen" &&
-        command != "forget" && command != "sources") {
+        command != "forget" && command != "sources" && command != "utility" &&
+        command != "audit-credit" && command != "validator-audit") {
         std::cerr << "arestrix-cli memory: comando desconhecido: " << command << "\n";
         return kExitUsage;
     }
@@ -532,6 +544,8 @@ int runMemory(const std::vector<std::string>& args) {
     std::string traceRun;
     std::string traceNode;
     std::string pathId;
+    std::string utilityAction;
+    std::string validatorAuditAction;
     size_t optionStart = 2;
     if (command == "proposals") {
         if (args.size() < 3) {
@@ -616,6 +630,24 @@ int runMemory(const std::vector<std::string>& args) {
         }
         embeddingAction = args[2];
         optionStart = 3;
+    } else if (command == "utility") {
+        if (args.size() < 3) {
+            std::cerr << "arestrix-cli memory utility: informe status|seed|rebuild\n";
+            return kExitUsage;
+        }
+        utilityAction = args[2];
+        if (utilityAction != "status" && utilityAction != "seed" &&
+            utilityAction != "rebuild" && utilityAction != "rekey") {
+            std::cerr << "arestrix-cli memory utility: acao desconhecida: "
+                      << utilityAction << "\n";
+            return kExitUsage;
+        }
+        optionStart = 3;
+    } else if (command == "validator-audit") {
+        if (args.size() > 2 && (args[2] == "status" || args[2] == "record")) {
+            validatorAuditAction = args[2];
+            optionStart = 3;
+        }
     } else if (command == "paths") {
         if (args.size() < 3) {
             std::cerr << "arestrix-cli memory paths: informe list|show|retire\n";
@@ -722,6 +754,16 @@ int runMemory(const std::vector<std::string>& args) {
     std::string abNodeId;
     int abRepetitions = 3;
     long long abSeed = 42;
+    std::string auditStatusFilter;
+    bool auditReport = false;
+    bool auditRun = false;
+    std::string validatorAuditValidator;
+    std::string validatorAuditTrace;
+    std::string validatorAuditReviewer;
+    std::string validatorAuditVerdict;
+    std::string briefIntent;
+    long long briefBudget = 4000;
+    std::vector<std::string> briefThemes;
     for (size_t i = optionStart; i < args.size(); ++i) {
         const std::string& a = args[i];
         if (a == "--json") opt.json = true;
@@ -795,6 +837,18 @@ int runMemory(const std::vector<std::string>& args) {
         else if (a == "--task-type") {
             if (i + 1 >= args.size()) { std::cerr << "faltou --task-type\n"; return kExitUsage; }
             stateTaskType = args[++i];
+        }
+        else if (a == "--intent") {
+            if (i + 1 >= args.size()) { std::cerr << "faltou --intent\n"; return kExitUsage; }
+            briefIntent = args[++i];
+        }
+        else if (a == "--theme") {
+            if (i + 1 >= args.size()) { std::cerr << "faltou --theme\n"; return kExitUsage; }
+            briefThemes.push_back(args[++i]);
+        }
+        else if (a == "--budget") {
+            if (i + 1 >= args.size()) { std::cerr << "faltou --budget\n"; return kExitUsage; }
+            try { briefBudget = std::stoll(args[++i]); } catch (...) { std::cerr << "--budget invalido\n"; return kExitUsage; }
         }
         else if (a == "--max-bytes") {
             if (i + 1 >= args.size()) { std::cerr << "faltou --max-bytes\n"; return kExitUsage; }
@@ -888,7 +942,30 @@ int runMemory(const std::vector<std::string>& args) {
         else if (a == "--status") {
             if (i + 1 >= args.size()) { std::cerr << "faltou --status\n"; return kExitUsage; }
             status = args[++i];
-            if (status == "all") status.clear();
+            auditStatusFilter = status;
+            if (status == "all") { status.clear(); auditStatusFilter.clear(); }
+        }
+        else if (a == "--report") {
+            auditReport = true;
+        }
+        else if (a == "--run") {
+            auditRun = true;
+        }
+        else if (a == "--validator") {
+            if (i + 1 >= args.size()) { std::cerr << "faltou --validator\n"; return kExitUsage; }
+            validatorAuditValidator = args[++i];
+        }
+        else if (a == "--trace") {
+            if (i + 1 >= args.size()) { std::cerr << "faltou --trace\n"; return kExitUsage; }
+            validatorAuditTrace = args[++i];
+        }
+        else if (a == "--reviewer") {
+            if (i + 1 >= args.size()) { std::cerr << "faltou --reviewer\n"; return kExitUsage; }
+            validatorAuditReviewer = args[++i];
+        }
+        else if (a == "--verdict") {
+            if (i + 1 >= args.size()) { std::cerr << "faltou --verdict\n"; return kExitUsage; }
+            validatorAuditVerdict = args[++i];
         }
         else if (a == "--state") {
             if (i + 1 >= args.size()) { std::cerr << "faltou --state\n"; return kExitUsage; }
@@ -1086,6 +1163,148 @@ int runMemory(const std::vector<std::string>& args) {
             return kExitConfig;
         }
 
+        if (command == "utility") {
+            taskforge::Json out;
+            if (utilityAction == "seed") out = memory.seedLegacyCredit(projectId);
+            else if (utilityAction == "rebuild") out = memory.rebuildUtility(projectId);
+            else if (utilityAction == "rekey") out = memory.rekeyCreditItems(projectId);
+            else out = memory.creditSummary(projectId);
+            std::cout << out.dump(2) << "\n";
+            return out.value("ok", false) ? 0 : kExitConfig;
+        }
+
+        if (command == "brief") {
+            const taskforge::Json settings = memorySettings.is_object()
+                ? memorySettings : taskforge::Json::object();
+            memory.configurePathServing(
+                projectId, taskforge::memory::pathServingConfigFromJson(settings));
+            memory.configureTraversal(
+                projectId, taskforge::memory::traversalConfigFromJson(settings));
+            taskforge::memory::MemoryBriefInfo info;
+            const std::string itemId = stateItem.empty() ? "pipeline" : stateItem;
+            const std::string brief = memory.buildBrief(
+                projectId, itemId, briefThemes, {},
+                static_cast<size_t>(std::max<long long>(0, briefBudget)),
+                true, false, &info, stateTaskType, briefIntent);
+            taskforge::Json themes = taskforge::Json::array();
+            for (const auto& theme : briefThemes) themes.push_back(theme);
+            taskforge::Json out{
+                {"ok", true}, {"projectId", projectId},
+                {"taskType", stateTaskType}, {"intent", briefIntent},
+                {"themes", themes}, {"budget", briefBudget},
+                {"brief", brief}, {"chars", static_cast<long long>(brief.size())},
+                {"info", taskforge::memory::briefInfoToJson(info)}};
+            if (opt.json) {
+                std::cout << out.dump(2) << "\n";
+            } else {
+                const auto infoJson = out["info"];
+                std::cout << "Brief: " << brief.size() << " chars | caminhos "
+                          << infoJson["pathIds"].size() << " | travessia "
+                          << infoJson["traversalIds"].size() << " | licoes "
+                          << infoJson["lessonIds"].size() << "\n";
+                if (!brief.empty()) std::cout << brief;
+            }
+            return 0;
+        }
+
+        if (command == "route") {
+            if (stateTaskType.empty()) {
+                std::cerr << "memory route: informe --task-type\n";
+                return kExitUsage;
+            }
+            if (abPipelinePath.empty()) {
+                std::cerr << "memory route: informe --pipeline\n";
+                return kExitUsage;
+            }
+            taskforge::Json pipeline;
+            std::string pipelineError;
+            if (!readJsonFile(abPipelinePath, pipeline, pipelineError)) {
+                std::cerr << "Falha ao ler --pipeline: " << pipelineError << "\n";
+                return kExitConfig;
+            }
+            taskforge::Json routing = taskforge::Json::object();
+            taskforge::Json model = taskforge::Json::object();
+            if (pipeline.contains("metadata") && pipeline["metadata"].is_object()) {
+                const auto& metadata = pipeline["metadata"];
+                if (metadata.contains("globalDefaults") &&
+                    metadata["globalDefaults"].is_object()) {
+                    const auto& defaults = metadata["globalDefaults"];
+                    if (defaults.contains("routing") && defaults["routing"].is_object()) {
+                        routing = defaults["routing"];
+                    }
+                    if (defaults.contains("model") && defaults["model"].is_object()) {
+                        model = defaults["model"];
+                    }
+                }
+            }
+            const auto config = taskforge::rt::ModelRouter::configFromJson(routing);
+            const auto statsJson = memory.routingStats(projectId, stateTaskType);
+            taskforge::rt::RoutingStats stats;
+            stats.success = statsJson.value("success", 0LL);
+            stats.failure = statsJson.value("failure", 0LL);
+            stats.coverage = statsJson.value("coverage", 0.0);
+            taskforge::rt::ModelTier executed{
+                "current",
+                model.value("provider", std::string("deepseek")),
+                model.value("model", std::string("deepseek-flash")),
+                1.0};
+            const auto decision = taskforge::rt::ModelRouter::decide(stats, config, &executed);
+            taskforge::Json out{
+                {"ok", true}, {"projectId", projectId},
+                {"taskType", stateTaskType},
+                {"stats", taskforge::Json{{"success", stats.success},
+                                          {"failure", stats.failure},
+                                          {"coverage", stats.coverage}}},
+                {"decision", taskforge::rt::ModelRouter::decisionToJson(decision)}};
+            if (opt.json) {
+                std::cout << out.dump(2) << "\n";
+            } else {
+                std::cout << "Rota: " << decision.tier << " | "
+                          << decision.provider << "/" << decision.model
+                          << " | confianca " << decision.confidence
+                          << " | custo " << decision.expectedCost
+                          << " | " << decision.reason << "\n";
+            }
+            return 0;
+        }
+
+        if (command == "audit-credit") {
+            taskforge::Json out;
+            if (auditRun || forgetDryRun) {
+                out = memory.auditCredit(projectId,
+                    taskforge::Json{{"dryRun", forgetDryRun}});
+            } else {
+                out = memory.listCreditAudits(projectId, auditStatusFilter, 100);
+                out["dryRun"] = false;
+            }
+            if (auditReport && out.contains("audits") && out["audits"].is_array()) {
+                taskforge::Json statuses = taskforge::Json::object();
+                for (const auto& audit : out["audits"]) {
+                    const std::string s = audit.value("status", std::string());
+                    statuses[s] = statuses.value(s, 0LL) + 1;
+                }
+                out["report"] = taskforge::Json{{"byStatus", statuses},
+                                                {"total", out["audits"].size()}};
+            }
+            std::cout << out.dump(2) << "\n";
+            return out.value("ok", false) ? 0 : kExitConfig;
+        }
+
+        if (command == "validator-audit") {
+            taskforge::Json out;
+            if (validatorAuditAction == "record" || !validatorAuditVerdict.empty()) {
+                out = memory.recordValidatorAudit(projectId, taskforge::Json{
+                    {"validator", validatorAuditValidator},
+                    {"traceId", validatorAuditTrace},
+                    {"reviewer", validatorAuditReviewer},
+                    {"verdict", validatorAuditVerdict}});
+            } else {
+                out = memory.validatorAuditSummary(projectId, validatorAuditValidator);
+            }
+            std::cout << out.dump(2) << "\n";
+            return out.value("ok", false) ? 0 : kExitConfig;
+        }
+
         if (command == "paths") {
             if (embeddingAction == "list") {
                 taskforge::Json out = memory.listPaths(projectId, pathState);
@@ -1137,6 +1356,16 @@ int runMemory(const std::vector<std::string>& args) {
         }
 
         if (command == "claims") {
+            std::error_code pipelineEc;
+            const fs::path pipelinePath = root / "pipelines" / "main.json";
+            if (fs::is_regular_file(pipelinePath, pipelineEc)) {
+                taskforge::Json graph;
+                std::string graphError;
+                if (readJsonFile(pipelinePath, graph, graphError)) {
+                    taskforge::assistant::registerStudioClaimAgentsFromGraph(
+                        graph, "pipelines/main.json");
+                }
+            }
             auto config = taskforge::memory::MemoryClaimExtractor::configFromJson(memorySettings);
             if (!config.enabled) {
                 std::cerr << "memory.claimExtraction esta desligado\n";
@@ -3431,6 +3660,181 @@ int runCompress(const std::vector<std::string>& args) {
     return 0;
 }
 
+int runVerifyRunner(const std::vector<std::string>& args) {
+    if (args.size() < 2 || args[1] == "--help" || args[1] == "-h") {
+        std::cout << "arestrix-cli verify-runner <runner_manifest.json> "
+                     "[--public-key <hex> | --public-key-file <arquivo>] [--required] [--json]\n";
+        return args.size() < 2 ? kExitUsage : 0;
+    }
+
+    const std::string manifest = args[1];
+    std::string publicKey;
+    bool required = false;
+    bool asJson = false;
+    for (size_t i = 2; i < args.size(); ++i) {
+        const std::string& arg = args[i];
+        if (arg == "--public-key" && i + 1 < args.size()) {
+            publicKey = args[++i];
+        } else if (arg == "--public-key-file" && i + 1 < args.size()) {
+            std::ifstream in(args[++i]);
+            if (!in.is_open()) {
+                std::cerr << "Nao foi possivel abrir a chave publica: " << args[i] << "\n";
+                return kExitConfig;
+            }
+            std::stringstream ss;
+            ss << in.rdbuf();
+            publicKey = ss.str();
+        } else if (arg == "--required") {
+            required = true;
+        } else if (arg == "--json") {
+            asJson = true;
+        } else {
+            std::cerr << "Opcao desconhecida em verify-runner: " << arg << "\n";
+            return kExitUsage;
+        }
+    }
+
+    const auto trim = [](std::string value) {
+        const auto first = value.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) return std::string();
+        const auto last = value.find_last_not_of(" \t\r\n");
+        return value.substr(first, last - first + 1);
+    };
+    publicKey = trim(publicKey);
+    if (publicKey.empty()) {
+        if (const char* envKey = std::getenv("ARESTRIX_RUNNER_PUBLIC_KEY")) {
+            publicKey = trim(envKey);
+        }
+    }
+
+    std::string error;
+    const bool ok = taskforge::project::RunnerSecurity::verifyPackage(manifest, publicKey, required, error);
+    if (asJson) {
+        std::cout << taskforge::Json{{"ok", ok}, {"error", error}, {"manifest", manifest}}.dump() << "\n";
+    } else if (ok) {
+        std::cout << "Assinatura valida: " << manifest << "\n";
+    } else {
+        std::cerr << "Falha na verificacao do runner: " << error << "\n";
+    }
+    return ok ? 0 : kExitPreflight;
+}
+
+int runRunnerKeygen(const std::vector<std::string>& args) {
+    const bool asJson = std::find(args.begin() + 1, args.end(), "--json") != args.end();
+    std::string error;
+    const std::string seed = taskforge::project::RunnerSecurity::generateEd25519Seed(error);
+    if (seed.empty()) {
+        std::cerr << "Falha ao gerar a chave: " << error << "\n";
+        return kExitRuntime;
+    }
+    const std::string publicKey = taskforge::project::RunnerSecurity::ed25519PublicKey(seed, error);
+    if (publicKey.empty()) {
+        std::cerr << "Falha ao derivar a chave publica: " << error << "\n";
+        return kExitRuntime;
+    }
+    if (asJson) {
+        std::cout << taskforge::Json{{"seed", seed}, {"publicKey", publicKey}}.dump() << "\n";
+    } else {
+        std::cout << "seed=" << seed << "\n";
+        std::cout << "publicKey=" << publicKey << "\n";
+        std::cout << "Guarde a seed fora do repositorio e distribua apenas a chave publica.\n";
+    }
+    return 0;
+}
+
+int runSignRunner(const std::vector<std::string>& args) {
+    if (args.size() < 2 || args[1] == "--help" || args[1] == "-h") {
+        std::cout << "arestrix-cli sign-runner <runner_manifest.json> "
+                     "[--key <hex> | --key-file <arquivo>] [--algorithm ed25519|hmac-sha256] "
+                     "[--issuer <nome>] [--key-id <id>] [--required] [--json]\n";
+        return args.size() < 2 ? kExitUsage : 0;
+    }
+
+    const std::string manifest = args[1];
+    std::string key;
+    std::string algorithm = "ed25519";
+    std::string issuer = "Arestrix Enterprise Security";
+    std::string keyId = "corp-signing-key-1";
+    bool required = false;
+    bool asJson = false;
+
+    const auto trim = [](std::string value) {
+        const auto first = value.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) return std::string();
+        const auto last = value.find_last_not_of(" \t\r\n");
+        return value.substr(first, last - first + 1);
+    };
+
+    for (size_t i = 2; i < args.size(); ++i) {
+        const std::string& arg = args[i];
+        if (arg == "--key" && i + 1 < args.size()) {
+            key = args[++i];
+        } else if (arg == "--key-file" && i + 1 < args.size()) {
+            std::ifstream in(args[++i]);
+            if (!in.is_open()) {
+                std::cerr << "Nao foi possivel abrir a chave: " << args[i] << "\n";
+                return kExitConfig;
+            }
+            std::stringstream ss;
+            ss << in.rdbuf();
+            key = ss.str();
+        } else if (arg == "--algorithm" && i + 1 < args.size()) {
+            algorithm = args[++i];
+        } else if (arg == "--issuer" && i + 1 < args.size()) {
+            issuer = args[++i];
+        } else if (arg == "--key-id" && i + 1 < args.size()) {
+            keyId = args[++i];
+        } else if (arg == "--required") {
+            required = true;
+        } else if (arg == "--json") {
+            asJson = true;
+        } else {
+            std::cerr << "Opcao desconhecida em sign-runner: " << arg << "\n";
+            return kExitUsage;
+        }
+    }
+
+    key = trim(key);
+    if (key.empty()) {
+        if (const char* envKey = std::getenv("ARESTRIX_RUNNER_SIGNING_KEY")) {
+            key = trim(envKey);
+        } else if (const char* envFile = std::getenv("ARESTRIX_RUNNER_SIGNING_KEY_FILE")) {
+            std::ifstream in(envFile);
+            if (in.is_open()) {
+                std::stringstream ss;
+                ss << in.rdbuf();
+                key = trim(ss.str());
+            }
+        }
+    }
+    if (key.empty()) {
+        std::cerr << "Chave de assinatura ausente. Use --key/--key-file ou ARESTRIX_RUNNER_SIGNING_KEY.\n";
+        return kExitConfig;
+    }
+
+    auto result = taskforge::project::RunnerSecurity::signPackage(
+        manifest, key, algorithm, issuer, keyId, required);
+    if (asJson) {
+        std::cout << taskforge::Json{
+            {"ok", result.ok},
+            {"error", result.error},
+            {"algorithm", result.algorithm},
+            {"issuer", result.issuer},
+            {"publicKey", result.publicKey},
+            {"signature", result.signature},
+            {"packageHash", result.packageHash},
+            {"signedAt", result.signedAt}
+        }.dump() << "\n";
+    } else if (result.ok) {
+        std::cout << "Assinatura criada: " << manifest << "\n";
+        std::cout << "publicKey=" << result.publicKey << "\n";
+        std::cout << "packageHash=" << result.packageHash << "\n";
+    } else {
+        std::cerr << "Falha ao assinar: " << result.error << "\n";
+    }
+    return result.ok ? 0 : kExitRuntime;
+}
+
 int runCli(int argc, char** argv) {
     bool noUserEnv = false;
     for (int i = 1; i < argc; ++i) {
@@ -3466,6 +3870,9 @@ int runCli(int argc, char** argv) {
     if (args[0] == "memory") return runMemory(args);
     if (args[0] == "mcp") return runMcp(args);
     if (args[0] == "project") return runProject(args);
+    if (args[0] == "verify-runner") return runVerifyRunner(args);
+    if (args[0] == "sign-runner") return runSignRunner(args);
+    if (args[0] == "runner-keygen") return runRunnerKeygen(args);
     if (args[0] == "completion") return runCompletion(args);
     if (args[0] == "run") return runGraph(args, false);
     if (args[0] == "gen") return runGraph(args, true);

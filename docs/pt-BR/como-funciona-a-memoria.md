@@ -1,13 +1,15 @@
 # Como funciona a memória do Arestrix
 
-> **Aplica-se a:** Arestrix 2.6 — última revisão: 2026-11-02
+> **Aplica-se a:** Arestrix 2.10 — última revisão: 2026-11-13
 >
-> Guia de uma página e referência da memória de projeto. A memória é opcional, local e
-> pertence ao projeto. Não há importação automática de formatos antigos.
+> Guia de uma página e referência da memória de projeto. A memória é local, pertence ao projeto
+> e vem ligada por padrão; pode ser desligada nas Propriedades. Não há importação automática de
+> formatos antigos.
 
 ## 1. Princípios
 
-- **Desligada por padrão.** Nenhum vértice consulta ou grava conhecimento sem configuração explícita.
+- **Ligada por padrão.** O projeto nasce no cenário **Consultar e Decidir**; desligue em
+  Arquivo → Propriedades → Projeto → Memória. Nenhum vértice grava conhecimento sem `learn`.
 - **Três modos.** `off`, `consult` e `learn`. O modo é decidido por vértice.
 - **Aprender implica salvar.** `learn` grava um episódio e pode propor conhecimento; `consult` só lê.
 - **Conhecimento derivado exige gate.** Lições, fatos/claims e playbooks passam por
@@ -106,7 +108,9 @@ dele, o sistema pode criar:
 - **proposta de lição** (`memory_propose_lesson`) quando o agente declara uma regra;
 - **proposta automática de falha** quando a tarefa falha (o validador reprova ou o agente estoura
   `maxTurns`);
-- **candidato de playbook** quando há sequência suficiente de passos bem-sucedidos.
+- **candidato de playbook** quando há sequência suficiente de passos bem-sucedidos;
+- **fatos, entidades e um `summary` estruturado** a partir das ferramentas, arquivos e artefatos
+  de uma execução bem-sucedida.
 
 Falhas de infraestrutura são classificadas por `errorClass` enumerado — transporte/timeout,
 429, 5xx, autenticação/chave, gateway/orçamento, configuração, sandbox/ferramenta ou cancelamento —
@@ -114,6 +118,25 @@ e **não** geram proposta de lição. O agente lança `AgentFailure` com essa cl
 consulta a classe, nunca o texto da exceção. `task_max_turns` é falha da tarefa, não de
 infraestrutura. O texto da proposta é normalizado antes da deduplicação: UUIDs, datas/horas e
 números longos viram marcadores, então duas falhas iguais com ids diferentes geram uma proposta só.
+
+### Extração determinística do episódio
+
+Ao final de uma execução `learn` que não seja falha de infraestrutura, o runtime chama o
+`MemoryExtractor` sobre o episódio gravado. Essa etapa não usa modelo de linguagem e não
+promove nada: ela apenas cria propostas pendentes.
+
+- **Falha de tarefa:** uma proposta de lição `Evitar falha em <task_type>: <erro>`, com
+  `domain`, `triggerError` e `lessonRule`. A confiança parte de 0,2 (0,3 com artefatos).
+- **Sucesso:** fatos `USES_TOOL` para cada ferramenta bem-sucedida, entidades de ferramenta
+  (`entityKind=tool`), fatos `PRODUCES` para cada artefato, um rascunho de playbook com a
+  sequência de ferramentas e um `summary` estruturado com `taskType`, `outcome`, `tools`,
+  `filesTouched` e `artifacts`. A confiança parte de 0,7 (0,8 com artefatos).
+- Cada proposta carrega `episodeId`, `runId`, `nodeId` e `outcome` como evidência. O extrator
+  deduplica payloads idênticos e limita o episódio a 20 propostas.
+- O `MemoryPlaybookCompiler` também observa a assinatura de ferramentas: sucesso cria (0,6)
+  ou atualiza (+0,1) o playbook daquela assinatura; falha reduz a confiança de um playbook
+  existente (−0,15). A ativação continua sendo decidida pelo gate de playbooks, nunca pelo
+  extrator.
 
 ### Validação de artefato
 
@@ -151,6 +174,45 @@ Fatos também têm **cardinalidade de predicado**. Predicados de acumulação �
 aceitam vários objetos ativos. Predicados funcionais e desconhecidos são single-valued: promover um
 novo valor encerra o anterior (`superseded`, com histórico), em vez de deixar dois valores ativos.
 O detector de contradições ignora predicados multi-valued.
+
+### Consolidação, decay e `dormant`
+
+A consolidação é uma passada de manutenção, não uma operação de busca. Ela é **opt-in**:
+`memory.consolidationMode` aceita `off` (padrão), `idle` (depois de
+`consolidationIdleSeconds`, padrão 300 s sem atividade) e `after_episodes` (depois de
+`consolidationEpisodeThreshold`, padrão 20 episódios). O comando
+`arestrix-cli memory consolidate --project .` executa a mesma passada sob demanda.
+
+A passada é determinística e **não apaga conhecimento**: rebaixa itens para `candidate`,
+`superseded` ou `dormant`, preserva evidência e grava auditoria. Ela:
+
+1. **Expira fatos** cuja `validTo` já passou: o fato vira `superseded`, com histórico.
+2. **Deduplica lições** do mesmo domínio com texto normalizado igual ou similaridade de
+   tokens ≥ `nearDuplicateSimilarity` (padrão 0,9). A vencedora é a de maior confiança
+   (a mais antiga em caso de empate); as demais viram `superseded`, com evidência fundida.
+   Quando os objetos diferem, o nome duplicado vira alias do canônico e uma aresta
+   `SUPERSEDES` é registrada.
+3. **Deduplica fatos** com mesmo sujeito, predicado, objeto/valor e domínio.
+4. **Detecta contradições** em predicados funcionais com validade sobreposta: a vencedora
+   fica ativa com confiança ×0,95; as perdedoras viram `candidate` com ×0,8 e arestas
+   `CONTRADICTS`. Predicados multi-valued são ignorados. Lições só conflitam no mesmo
+   domínio e mesmo `triggerError`, com polaridade oposta e similaridade ≥ 0,6.
+5. **Aplica decay:** fatos/arestas sem uso desde a gravação ou o último uso por
+   `dormantAfterDays` (padrão 180) recebem `dormant_at`, motivo `unused` e confiança ×0,9.
+   Lições e marcadores estruturais não decaem. Um uso bem-sucedido reativa o item e soma
+   utilidade; um uso malsucedido reduz a utilidade. Itens dormentes não entram no brief nem
+   na busca normal.
+6. **Generaliza lições:** a partir de `generalizeMinSources` (padrão 3) lições do mesmo
+   domínio, cria um nó `Resumo: <domínio>` e arestas `GENERALIZES` com confiança 0,8. É
+   idempotente e não substitui as lições originais.
+
+O relatório traz `duplicates`, `contradictions`, `expired`, `dormant`, `aliases`,
+`generalizations` e `errors`. A CLI aceita `--dormant-days N`, `--no-decay`, `--no-dedup`,
+`--no-generalize`, `--no-conflicts` e `--no-expire`.
+
+Com `memory.consolidationMode` diferente de `off`, a manutenção também reindexa embeddings,
+extrai claims (quando `claimExtraction` está ligado) e reconstrói facetas, caminhos e pontes
+conforme os interruptores. A busca nunca executa a consolidação no caminho de leitura.
 
 ## 6. Ferramentas do agente
 
@@ -347,18 +409,30 @@ banco de telemetria está indisponível.
 O esquema v8 adiciona `memory_prefix_epoch`. O bloco estável contém apenas
 lições e playbooks ativos, ordenados por `(tipo, id)` e formatados de forma
 determinística, para que utilidade, escores de travessia e estado de trabalho
-não mudem os bytes. `MemoryBriefInfo` carrega o bloco estável, a chave/identidade
+não mudem os bytes. Com `memory.prefixEpochs` ligado, o bloco estável é
+construído a partir da última época publicada; adições feitas depois dessa
+época ficam no bloco dinâmico até a publicação seguinte. `MemoryBriefInfo` carrega o bloco estável, a chave/identidade
 da época, o número da época e `removalSeqStart`; `briefInfoToJson` é o contrato
-consumido pelos pipelines gerados.
+consumido pelos pipelines gerados. Com lentes ligadas, facetas ativas são
+entregues como linhas voláteis com seus `facetIds`; caminhos servidos mantêm
+`pathIds` e ids de afirmações.
 
 Antes de cada requisição ao modelo, o agente chama
 `MemoryService::removedSince` com o conjunto entregue de `(tipo, id)`. Uma
-remoção correspondente reconstrói o prompt sem o item e redige o marcador
-`[MEMO:<id>]` do histórico de ferramentas; uma remoção de `scope` limpa o
-conjunto entregue. A checagem continua ativa mesmo com a publicação de épocas
+remoção correspondente reconstrói o prompt sem o item e remove a linha inteira
+de memória que carrega o marcador `[MEMO:<id>]` do system prompt e do histórico
+de ferramentas; uma remoção de `scope` limpa o conjunto entregue. Uma remoção
+que altera o conjunto estável publicado também publica uma época nova
+imediatamente. A checagem continua ativa mesmo com a publicação de épocas
 desligada, então uma remoção confirmada não volta a ser servida. A tabela de
 época registra o conjunto publicado; provedor e modelo continuam no trace, não
-na identidade do prefixo.
+na identidade do prefixo. `memory.prefixEpochs` aceita `enabled`,
+`cacheTtlSeconds`, `maxPending` e `minIntervalSeconds`; agentes gerados publicam
+quando o TTL ocioso expira ou quando o limiar de adições pendentes é atingido
+após o intervalo mínimo. Remoções publicam imediatamente. Uma mudança de skill
+ou de molde gera uma `prefix_identity` nova no trace sem avançar a época quando
+o hash do conteúdo publicado não mudou; o passo de prefixo registra a
+identidade, a época e `delivered_ids_source`.
 
 ### Lentes e facetas
 
@@ -385,6 +459,88 @@ distintas (`minDistinctInputs`, padrão 3).
 A utilidade usa a média Beta com prior (`(sucessos + prior) / (sucessos +
 falhas + 2·prior)`) e decaimento temporal opcional (`mu`). O prior impede que um
 único sucesso chegue a 1,0; traços fora de ordem não geram decaimento negativo.
+O livro de crédito da telemetria grava cada veredito do validador como evento
+`citation`, dividido entre os itens citados distintos, ou `presence_low_res`,
+dividido entre os entregues quando nada foi citado. Os eventos são idempotentes e
+atualizam `memory_item_utility` na mesma transação; a chave do item resolve
+arestas por `claim_key`. Com `memory.utility.source='ledger'`, a recuperação
+híbrida e a lexical pura multiplicam o escore de cada candidato pela utilidade
+do livro; `edge` é o padrão e mantém o ranqueamento anterior. Contadores legados de arestas e
+playbooks são importados uma vez como `legacy_seed`, e o agregado pode ser
+reconstruído a partir dos eventos com `memory utility status|seed|rebuild|rekey`.
+Quando um backfill posterior calcula um `claim_key`, `rekey` move os eventos
+antigos de `edge:<id>` para essa chave, funde eventos duplicados e reconstrói o
+agregado. O crédito por origem e item/classe é limitado dentro de `originWindowDays`;
+eventos excedentes ficam com delta zero e `capped=1`. Se a escrita na
+telemetria falhar, os eventos vão para `credit-outbox.jsonl` e são drenados na
+validação seguinte.
+
+Quando uma tarefa rejeitada tem auditoria por ablação, os braços observados
+(baseline, sem memória e com um item removido) decidem o desfecho. Um item é
+decisivo quando sua retirada inverte o veredito na maioria das repetições; a
+falha é devolvida aos itens citados e atribuída ao decisivo. Falha de
+infraestrutura ou repetição instável mantêm a auditoria inconclusiva. Revisões
+de aprovações de validador ficam na telemetria, e a divergência estimada usa
+intervalo de Wilson de 95%; com `memory.creditAudit.enabled`, a promoção
+automática espera o mínimo de revisões configurado. Snapshots de tarefa também
+ficam só na telemetria e são recusados acima de `maxSnapshotBytes`.
+`memory audit-credit [--status S] [--report]` lista auditorias, e
+`memory validator-audit [record] --validator V --trace T --verdict
+accepted|rejected` grava ou resume os vereditos de revisão.
+
+O amostrador percorre validações rejeitadas recentes, conta itens entregues e
+não citados como suspeitos e seleciona a tarefa quando há suspeito ou quando o
+hash estável fica abaixo de `sampleRate`. Ele registra `no_snapshot`,
+`snapshot_expired`, `package_in_input`, `external_effects` e
+`validator_suspended` em vez de auditar, e para ao atingir `maxAuditsPerDay` ou
+`maxTokensPerDay`. Os braços são produzidos pelo `CreditAuditExecutorFn`
+registrado; o módulo de memória não fala com provedor nem sandbox diretamente.
+`memory audit-credit --run` executa o amostrador e `--dry-run` apenas lista os
+candidatos selecionados. Com a auditoria ligada, cada nó de agente grava a
+entrada anterior ao brief em `memory_task_snapshot` no fim da execução;
+episódios que usaram MCP ou `call_agent` ficam marcados como
+`external_effects`.
+
+#### Contrato dos contêineres de auditoria
+
+Cada braço de uma auditoria por ablação recebe seu próprio contêiner Docker
+efêmero e seu próprio workspace. Nada é compartilhado entre braços: um arquivo
+escrito por um braço não é visível no outro, e todas as saídas são descartadas
+depois do veredito.
+
+| Controle | Valor |
+| --- | --- |
+| Imagem | `debian:stable-slim` por padrão; `ARESTRIX_SANDBOX_IMAGE` ou `memory.creditAudit.containerImage` sobrescreve. |
+| Runtime | `docker run --rm --init`; um contêiner por braço e repetição. |
+| Sistema de arquivos | Raiz somente leitura, `/tmp` em `tmpfs`, workspace somente leitura/escrita em `/workspace`. |
+| Origem do workspace | Cópia do snapshot da tarefa, ou worktree git com o patch salvo aplicado. Os bancos de memória e telemetria nunca são montados. |
+| Rede | `--network=none`. As chamadas ao modelo acontecem no processo hospedeiro, nunca dentro do contêiner. |
+| Privilégios | `--cap-drop=ALL`, `--security-opt=no-new-privileges`, usuário `1000:1000`, sem fallback para o host. |
+| Limites | `containerMemoryMB` (padrão 512), `containerPidsLimit` (padrão 256) e `containerTimeoutSeconds` (padrão 300). |
+| Ferramentas | `read`, `write`, `edit`, `validate_svg`, `retrieve` e `bash` (dentro do contêiner). |
+| Desligadas | `memory_search`, ferramentas de escrita/estado da memória, `call_agent`, servidores MCP e nós de interação. |
+| Segredos | Nenhuma chave de provedor, token ou variável de ambiente do usuário é injetada. |
+| Orçamento | `maxAuditsPerDay`, `maxTokensPerDay` e, quando configurado, o budget `memory-audit` do gateway. |
+
+`creditAuditContainerPlan()` entrega esse contrato ao
+`CreditAuditExecutorFn` registrado. O executor padrão,
+`rt::runCreditAuditInContainers`, roda um braço baseline, um sem memória e um
+de ablação por item entregue. Se nenhuma ablação isolada inverter o veredito e
+o braço sem memória aprovar, ele roda ablações de pares com os primeiros
+`pairwiseTopM` suspeitos. O comando do braço vem de
+`memory.creditAudit.containerCommand` ou de `ARESTRIX_AUDIT_ARM_COMMAND`, recebe
+a descrição em `ARESTRIX_AUDIT_ARM_JSON` e deve imprimir JSON com `ok`, `infra`
+opcional e `tokens` opcional. Com `ARESTRIX_GATEWAY_DB`, o amostrador reserva e
+reconcilia tokens em um budget diário `memory-audit:<project>` com `hard_stop`;
+sem gateway, vale o teto local `maxTokensPerDay`.
+`prepareCreditAuditWorkspaces()` copia o
+workspace do snapshot uma vez por braço em
+`.arestrix/telemetry/audit-workspaces/<trace>/<arm>/workspace`, pulando
+`.arestrix`, `.git`, saídas de build e caches de dependências; a limpeza remove
+a árvore depois da auditoria. O runtime registra uma sonda de contêiner ligada
+ao `SandboxManager`; sem Docker, o amostrador grava `no_container` e não cai
+para o host.
+
 Quando uma afirmação dependente é retratada, expira ou deixa de estar ativa, o
 caminho correspondente é suspenso na mesma manutenção. Se todas as dependências
 voltarem a vigorar, ele é reativado; caso contrário, pode ser retirado.
@@ -415,9 +571,11 @@ caminho. O interruptor permanece desligado até o A/B ser registrado.
 
 Quando nenhum caminho cobre a consulta, `globalDefaults.memory.traversal` liga
 uma travessia limitada a partir de âncoras resolvidas por alias, FTS e
-candidatos vetoriais. A busca usa largura de feixe, profundidade, candidatos,
-tempo e caracteres limitados; itens inelegíveis nunca entram no top-k e ciclos
-não repetem nós. `memory_search` aceita `mode: "graph"` para esse caminho.
+candidatos vetoriais. Quando a consulta inteira não é um alias, o resolvedor
+tokeniza o prompt e tenta os termos relevantes antes de abster. A busca usa
+largura de feixe, profundidade, candidatos, tempo e caracteres limitados; itens
+inelegíveis nunca entram no top-k e ciclos não repetem nós. `memory_search`
+aceita `mode: "graph"` para esse caminho.
 
 O pacote devolve cada item com fonte, validade e justificativa, e grava no traço
 o vetor de cobertura: utilidade do melhor caminho, fração sustentada, conflitos,
@@ -442,10 +600,55 @@ trocar o modelo executado. `memory.localOnly` bloqueia o nível remoto para o
 projeto inteiro. A decisão fica no traço; o escalonamento automático por
 reprovação ainda não é executado pelo runtime. O modo padrão é `off`.
 
+### Porteiro de política da memória (MemoryGate)
+
+`memory.gate` decide, antes do loop do agente, se o vértice deve receber o brief,
+consultar a memória por ferramentas, aprender ou não usar memória. É um porteiro
+de política, não outro agente de raciocínio: devolve uma decisão tipada e só pode
+escolher entre comportamentos de memória pré-aprovados.
+
+```json
+"memory": {
+  "gate": {
+    "mode": "off | shadow | enforce",
+    "provider": "",
+    "model": "",
+    "maxSearches": 2,
+    "minConfidence": 0.6,
+    "fallback": "brief",
+    "maxBriefChars": 1200
+  }
+}
+```
+
+- `off` mantém o comportamento atual e não adiciona custo.
+- `shadow` registra a decisão no traço, mas não altera brief nem ferramentas.
+- `enforce` aplica: `none` remove o brief e as ferramentas de memória; `brief`
+  mantém o brief e remove todas as ferramentas; `search` mantém o brief e
+  `memory_search` com teto; `learn` preserva propostas de lição.
+- Com `provider`/`model` vazios a decisão é determinística (sobreposição lexical
+  e pistas explícitas de memória). Com ambos preenchidos, um modelo refina a
+  decisão; trocar Jev por modelo local ou de API é apenas configuração.
+- `provider: "jev"` usa o adaptador nativo System One (`POST /v1/systemone`, uma
+  pergunta Choice, `jev-latest` por padrão, `JEV_API_KEY`); o Jev real é tipado e
+  não é compatível com `/chat/completions`.
+- `memory.localOnly` pula o modelo a menos que `provider` seja `local`, para não
+  enviar texto da memória a um porteiro remoto.
+- Se o validador exige um valor que existe no brief, uma decisão `none` é
+  promovida a `brief`: o porteiro não pode causar reprovação descartando a única
+  fonte desse valor.
+
+A decisão é gravada como passo `memory_gate` no traço, com modo, decisão, motivo,
+confiança, latência, origem (`off`, `deterministic`, `model` ou `fallback`), cache
+e provedor/modelo do porteiro.
+
 ### Traços de recuperação
 
 Toda escrita de conhecimento incrementa `knowledge_version` na mesma transação;
-leituras e telemetria não incrementam. Cada execução de vértice com memória grava
+leituras e telemetria não incrementam. Atualizações só de uso (utilidade,
+contadores de sucesso/falha, `last_used`, estatísticas de caminho) não
+incrementam mais, enquanto `status` e `dormant_at` continuam incrementando.
+Cada execução de vértice com memória grava
 um `memory_trace` com a versão consultada, o brief e as buscas, os candidatos
 com escores lexical/vetorial/fundido, posição e se foram entregues, além dos
 itens efetivamente usados. O traço fecha junto com o episódio e é idempotente por
@@ -472,8 +675,10 @@ A avaliação reproduzível compara lexical, híbrida com fallback, facetas +
 travessia, caminhos + serviço e roteamento em `shadow`, sempre sobre o mesmo
 conhecimento congelado e orçamento. O relatório registra tokens, chamadas,
 brief, hits e fingerprints. Nenhum interruptor experimental passa a ligado por
-padrão: `pathServing`, `traversal`, `routing.mode` e `bridges` continuam `off`
-até uma medição com dados reais mostrar ganho e custo justificados.
+padrão: `pathServing`, `traversal`, `routing.mode` e `bridges` continuam `off`.
+O corpus curado, o corpus derivado dos 14 exemplos e o A/B real do roteamento
+binário estão concluídos, mas ainda falta uma medição em projetos reais de
+cliente para justificar a ativação por padrão.
 
 ## 8.2 Validação com provedor real
 
@@ -496,11 +701,17 @@ recebe um manual longo no prompt; o outro recebe um prompt curto e a mesma
 verdade pela memória. Os dois responderam `ORION-42`. O braço com contexto usou
 24.718 tokens de prompt; o braço com memória usou 3.228, uma redução de 87%.
 
+**Embeddings reais** (`scripts/memory_embeddings_eval.py`): EmbeddingGemma 2 e
+Qwen3-Embedding-4B foram medidos em um endpoint local com 16 documentos e 16
+consultas. O EmbeddingGemma 2 teve recall@1 0,875 e consulta p50 de 134 ms; o
+Qwen3-Embedding-4B truncado para 768 teve 0,813 e 8,5 s em CPU. Nos dois, o
+`embeddings test` e a reindexação 4/4 passaram. Relatório:
+[`memory-embeddings-live.md`](../quality/memory-embeddings-live.md).
+
 A memória, portanto, reduz o contexto **estático** que o projeto precisa enviar.
 A compactação de contexto agora também reduz o **histórico da conversa** de uma
 execução longa, mas o interruptor continua desligado por padrão até uma medição
-mais ampla com dados reais. O trabalho restante está registrado em
-[memory-pending.md](../en/memory-pending.md).
+mais ampla. O trabalho restante está registrado no [roadmap](roadmap.md).
 
 ## 9. Retenção, segurança e escopo
 
@@ -588,6 +799,7 @@ fontes/trechos, afirmações, lentes/facetas, caminhos, serviço de caminhos, tr
 pontes. Os interruptores novos continuam opt-in e desligados por padrão; a avaliação final está
 registrada em `tests/fixtures/memory-eval-v1-report.json`.
 
-A validação com provedores reais e a coordenação multi-processo são pendências operacionais. O
-harness do A/B está implementado em `memory ab run` e roda com o provedor simulado no e2e. Consulte
-[`PENDENCIAS.md`](../PENDENCIAS.md).
+A validação com embeddings reais foi concluída em endpoint local; ainda faltam
+um endpoint de produção, dados de cliente e coordenação multi-processo. O
+harness do A/B está implementado em `memory ab run` e roda com o provedor
+simulado no e2e. Consulte o [roadmap](roadmap.md).

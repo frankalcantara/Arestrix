@@ -3,6 +3,15 @@
 > **Status:** análise concluída; plano aprovado em parte (decisões 1, 2, 3, 6, 8 e 11 registradas
 > na seção 14). **Fases 1, 2, 3, 4, 5 e 6 implementadas em 2026-10-27.**
 >
+> **Próximo passo ativo desta frente:** concluir a **Fase 7 — homologação manual**
+> dos 2 casos restantes (instalação/upgrade e offline), além da confirmação
+> nativa de tema/tamanhos. A captura web de LIB-M-01 e o caso de teclado/foco já
+> estão cobertos. A **Fase 8 — camada comercial** está registrada abaixo e
+> **adiada por decisão de produto**: não iniciar agora.
+>
+> **Adiado:** Fase 8 — licença, entitlement, proteção do grafo e marketplace.
+> A fundação técnica já existe (SPDX + entitlement Ed25519), mas sem enforcement.
+>
 > **Fase 1 entregue:** catálogo embutido renomeado para “Biblioteca Arestrix”, URLs fictícias
 > removidas, importação da biblioteca passando pelo Skill Guard, seção **Bibliotecas** em
 > Studio/Workspace com criação de biblioteca e cadastro de fonte, e o evento
@@ -25,6 +34,52 @@
 > ação **Salvar na biblioteca** no catálogo de vértices, **Bibliotecas** no `TemplateModal` e
 > detecção de atualização de derivados no vértice com confirmação e reauditoria.
 >
+> **Fase 4.2 entregue (agentes):** agentes prontos na categoria **Agentes**, com
+> `agentSettings` completo no round-trip (prompt, modelo preferencial, memória, skills,
+> ferramentas e validação), três agentes embutidos, auditoria incluindo a configuração do
+> agente no hash, salvamento na biblioteca e exclusão de templates customizados. Agentes de
+> biblioteca entram como **pré-configurados** (`presetLocked`): usam o runtime normal de
+> `agent`, mas a configuração é somente leitura no Inspetor; os vértices `agent` criados
+> manualmente continuam editáveis. Um agente pré-configurado pode ser duplicado como um
+> vértice editável derivado sem alterar o preset da biblioteca. O preset de arquitetura completa agora pede confirmação
+> antes de substituir o grafo.
+>
+> **Fase 4.3 entregue (pipeline como agente):** o pipeline atual pode ser salvo
+> na biblioteca pela seção **Agentes**, um `pipelines/*.json` de outro projeto
+> pode ser importado diretamente, e a pasta de outro projeto pode ser
+> selecionada para localizar `pipelines/main.json`. O asset usa o tipo próprio
+> `pipeline` (não mais `agent-template`) e a importação cria um único vértice
+> com apresentação de `agent` e um subflow interno oculto. O runtime continua
+> usando o mecanismo existente de call/subflow: a interface vê um agente, mas o
+> grafo permanece um pipeline internamente. O agente visual expõe a entrada
+> nomeada do pipeline e as saídas extraídas dos vértices de saída. O subflow
+> devolve um resultado JSON estruturado e o runtime grava um arquivo por saída,
+> além do resultado combinado, sem mostrar o call/subflow interno. O agente
+> visual também permite adicionar parâmetros nomeados e tipados (texto, número,
+> booleano e lista); eles são enviados em JSON junto com a entrada principal.
+> O pipeline empacotado agora aceita subflows aninhados e chamadas internas: o
+> gerador emite funções nativas e namespaces com prefixos recursivos, com limite
+> de profundidade.
+>
+> **Fase 4.4 entregue (versionamento e atualização):** o salvamento de conteúdo
+> alterado no mesmo asset incrementa a versão de patch, registra `changelog` e
+> mantém o histórico de releases. Vértices inseridos da biblioteca guardam
+> `librarySource` com `libraryId`, `assetId`, hash e versão; quando o hash muda,
+> o Inspetor mostra “Atualização disponível”, compara as versões e aplica a
+> atualização em um comando desfazível. Em pipelines compostos, a atualização
+> substitui a interface visível, reconcilia parâmetros tipados, reconstrói as
+> portas de saída e atualiza o subflow interno oculto sem alterar o asset. A
+> Biblioteca lista o histórico de versões e a ação **Publicar versão** salva o
+> pipeline atual como nova versão de um asset editável já existente.
+>
+> **Fase 4.5 entregue (fundação comercial):** licenças de fontes GitHub são
+> normalizadas para SPDX e validadas contra a allowlist da fonte, incluindo
+> expressões `AND`/`OR`/`WITH`; ativos do usuário também normalizam a licença
+> declarada. O modelo de asset ganhou `access.requiresEntitlement` opcional e a
+> verificação offline de entitlements assinados com Ed25519 via WebCrypto,
+> cobrindo produto, tier, escopo por asset e expiração. Assets sem política
+> comercial continuam livres, sem bloqueio retroativo.
+>
 > **Fase 5 entregue:** fonte GitHub real via endpoint C++ `fetch_library_source`, commit pin,
 > leitura de manifesto/árvore sem baixar blobs, sincronização de candidatos como `PENDING`,
 > download sob demanda em quarentena lógica, auditoria e promoção somente após o veredito.
@@ -40,8 +95,9 @@
 > `npm run test:libraries:live` inclui um manifesto real do GitHub.
 >
 > **Fase 7 (parcial):** `npm run homologation:libraries` executa o gate determinístico com mock
-> GitHub local, gera relatório/matriz/logs e deixa 3 casos manuais pendentes (teclado/foco já
-> aprovado). Ver
+> GitHub local, o smoke live opcional e a captura web de LIB-M-01 (temas e larguras), gerando
+> relatório/matriz/logs. Restam 2 casos manuais (instalação/upgrade e offline) e a confirmação
+> nativa de tema/tamanhos. Ver
 > [`libraries-homologation-plan.md`](./libraries-homologation-plan.md).
 >
 > **Objetivo:** substituir o uso atual do GitHub como “catálogo improvisado” por um conceito
@@ -49,7 +105,7 @@
 > (skills, MCPs, templates de agente e de grafo), gerenciado exclusivamente nas telas de
 > Propriedades e consumido por um seletor único na criação e edição de agentes e grafos.
 >
-> **Última revisão:** 2026-10-27.
+> **Última revisão:** 2026-11-12.
 >
 > **Substitui, para o tema GitHub/bibliotecas:** a decisão 5 e as referências ao
 > `GitHubReposModal` em [`properties-screens-plan.md`](properties-screens-plan.md).
@@ -790,18 +846,57 @@ grava o conteúdo em quarentena antes da validação.
 - `--no-native` para ambientes sem binário C++.
 - **Critério:** um comando valida o ciclo principal de ponta a ponta.
 
-### Fase 7 — Homologação (3–5 dias) — **automação concluída; manual pendente**
+### Fase 7 — Homologação (3–5 dias) — **automação concluída; 2 casos manuais pendentes**
 
 - `npm run homologation:libraries`: gate determinístico com Vitest + C++ contra mock GitHub local
-  (`ARESTRIX_TEST_MODE=1`, bases apenas em loopback), relatório, matriz, ambiente e logs.
+  (`ARESTRIX_TEST_MODE=1`, bases apenas em loopback), captura web de LIB-M-01, relatório, matriz,
+  ambiente e logs.
 - `npm run homologation:libraries:live`: acrescenta o smoke real do GitHub.
-- Teclado/foco aprovado em 2026-10-27. Pendentes: revalidar tema/tamanhos após a correção de
-  canvas/vértices, instalação limpa/upgrade e offline.
-- **Critério:** gate de release aprovado. O status `passed-automated` não promove o Beta 2.3
-  enquanto os 3 casos manuais restantes e o gate de release não estiverem verdes.
+- Teclado/foco aprovado em 2026-10-27. LIB-M-01 aprovado na camada web em 2026-11-12. Pendentes:
+  confirmação nativa de tema/tamanhos, instalação limpa/upgrade e offline.
+- **Critério:** gate de release aprovado. O status `passed-automated` não promove o release 2.8
+  enquanto os 2 casos manuais restantes e a confirmação nativa não estiverem verdes.
 - Detalhes e matriz em [`libraries-homologation-plan.md`](./libraries-homologation-plan.md).
 
-**Ordem de grandeza:** 29–41 dias de desenvolvimento, sem retrabalho de homologação.
+<a id="fase-8-comercial"></a>
+### Fase 8 — Camada comercial das bibliotecas — **adiada; não iniciar agora**
+
+**Decisão (2026-11-12):** a comercialização fica para depois. A fundação técnica
+já implementada cobre normalização SPDX, allowlist de licenças e verificação
+offline de entitlements Ed25519; o que falta é produto, política e enforcement.
+
+Itens para retomar:
+
+- [ ] Definir o modelo comercial: free/pro/enterprise, por assento ou por
+      organização, limites e upgrades.
+- [ ] Definir a trust anchor: par de chaves Ed25519/minisign, custódia, rotação,
+      revogação e chave pública distribuída na instalação.
+- [ ] Definir onde armazenar a chave pública e os entitlements (Workspace,
+      projeto ou configuração da instalação).
+- [ ] Criar UI de ativação/gestão de licença, com sujeito, tier, validade,
+      assentos e assets cobertos.
+- [ ] Aplicar enforcement na seleção, inserção e execução de assets que exijam
+      entitlement; manter assets livres sem bloqueio.
+- [ ] Proteger o grafo empacotado contra leitura/edição casual, com formato
+      versionado e hash canônico.
+- [ ] Definir catálogo/marketplace, publicação, assinatura de terceiros e
+      política de confiança.
+- [ ] Cobrir revogação, expiração, modo offline e rotação de chaves com testes
+      de segurança.
+- [ ] Atualizar a documentação comercial e os critérios de release.
+
+**Pré-requisito para retomar:** decisão de produto sobre o modelo comercial e a
+trust anchor. Até lá, não bloquear nenhum asset existente nem alterar o fluxo
+atual de biblioteca.
+
+**Critério de conclusão:** um asset comercial só pode ser inserido/executado com
+entitlement válido; assets sem política continuam funcionando offline; a chave
+privada nunca é distribuída.
+
+**Ordem de grandeza da Fase 8:** 10–15 dias de desenvolvimento, depois das decisões de
+produto e da definição das chaves.
+
+**Ordem de grandeza das fases 1–7:** 29–41 dias de desenvolvimento, sem retrabalho de homologação.
 
 ---
 
@@ -913,7 +1008,11 @@ grava o conteúdo em quarentena antes da validação.
 
 ---
 
-## 15. Fora de escopo
+## 15. Fora de escopo desta entrega
+
+> A camada comercial (licença, entitlement, proteção do grafo e marketplace) está
+> registrada na **Fase 8**, adiada por decisão de produto. Os itens abaixo valem
+> para a entrega atual da biblioteca.
 
 - Marketplace público de bibliotecas com upload/assinatura de terceiros.
 - Execução remota de skills ou MCPs sem instalação local.

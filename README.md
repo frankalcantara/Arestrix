@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <b>2.6.0</b> &nbsp;·&nbsp; <a href="CHANGELOG.md">Changelog</a> &nbsp;·&nbsp; <a href="docs/README.md">Documentation</a>
+  <b>2.10.0</b> &nbsp;·&nbsp; <a href="CHANGELOG.md">Changelog</a> &nbsp;·&nbsp; <a href="docs/README.md">Documentation</a>
 </p>
 
 <p align="center">
@@ -38,20 +38,27 @@
 
 ## Try it without building
 
-Download the ready-to-run **Windows x64** build from
-[**Releases → latest**](https://github.com/frankalcantara/Arestrix/releases/tag/latest):
+Download the ready-to-run **Windows x64** or **Linux x64** build from
+[**Releases**](https://github.com/frankalcantara/Arestrix/releases/latest):
 
-- **Installer (recommended):** run `arestrix-<version>-windows-x64-setup.exe`. It installs per user
-  in `%LOCALAPPDATA%\Programs\Arestrix` without administrator rights and checks WebView2, the
-  Visual C++ Redistributable, Git/GitHub credentials, MSVC Build Tools and provider API keys without
-  exposing their values.
-- **Portable:** extract the ZIP to any folder and run `start-arestrix.bat`. The extracted folder
-  becomes `ARESTRIX_HOME`.
+- **Windows installer (recommended):** run `arestrix-<version>-windows-x64-setup.exe`. It installs
+  per user in `%LOCALAPPDATA%\Programs\Arestrix` without administrator rights and checks WebView2,
+  the Visual C++ Redistributable, Git/GitHub credentials, MSVC Build Tools and provider API keys
+  without exposing their values.
+- **Windows portable:** extract the ZIP to any folder and run `start-arestrix.bat`. The extracted
+  folder becomes `ARESTRIX_HOME`.
+- **Linux (Debian/Ubuntu):** install `arestrix_<version>_amd64.deb` with
+  `sudo apt install ./arestrix_<version>_amd64.deb`. It installs under `/usr/lib/arestrix`, puts
+  `arestrix` on `PATH` and adds a desktop entry; the Studio window needs GTK 3 and WebKitGTK 4.1.
+- **Linux portable:** verify `arestrix-<version>-linux-x64.tar.gz.sha256`, extract the tarball and
+  run `./arestrix`. The CLI, gateway and CPU runtime work without GTK/WebKit.
 
-The CLI is installed with the Studio (`arestrix-cli.exe`). Compiling pipelines additionally requires
-the MSVC Build Tools ("Desktop development with C++"); the package does not bundle a compiler.
-Every build ships `SHA256SUMS`, `SBOM.json` and a per-file `package-manifest.json`. `latest` is a
-rolling pre-release built from `main`; version tags publish their own release.
+On Windows, the CLI is installed with the Studio (`arestrix-cli.exe`); the `.deb` puts
+`arestrix-cli` on `PATH`. Compiling pipelines additionally requires the platform compiler (MSVC
+Build Tools on Windows, g++/clang++ on Linux); the package does not bundle a compiler.
+Every build ships `SHA256SUMS`, `SBOM.json` and a per-file `package-manifest.json`. The rolling
+`latest` pre-release carries the Windows build from `main`; version tags publish stable Windows and
+Linux releases.
 
 ## What is Arestrix?
 
@@ -106,7 +113,8 @@ graph canvas; Arestrix validates it, generates C++20 source and compiles it with
   The advanced multigraph is implemented as opt-in: sources/passages, validated claims, lenses and
   facets, canonical paths with serving and shortcuts, bounded beam traversal, local/frontier routing
   and interdomain bridge hypotheses. Telemetry lives in a separate database. The experimental
-  switches remain off pending real-data measurement. See [pending items](docs/en/pending.md) and
+  switches remain off; measurement is complete on the curated corpus, the 14 examples and the real
+  embedding endpoints. See [roadmap and known limitations](docs/en/roadmap.md) and
   [how memory works](docs/en/how-memory-works.md).
 - **Arestrix Library** - audited skill, MCP and template assets with Studio, Workspace and Project
   scopes, project pins, built-in/workspace imports and a native GitHub source with commit pin,
@@ -181,26 +189,24 @@ python scripts/e2e_examples.py
 | [Examples](examples/README.md) | Fourteen runnable projects, from a two-agent pipeline to callable subflows, flow Call vertices, asynchronous and parallel calls, generated forms, project memory, web research and reversible context compression. |
 | [Test audit log](docs/quality/test-audit-log.md) | Chronological test rounds and integrity audits. |
 | [Release gate](docs/en/release.md) | Reproducible validation, SHA-256 manifest and SBOM before distribution. |
-| [Beta 2.3 test plan](docs/quality/beta2.3-test-plan.md) | Registered Beta 2.3 scope and remaining acceptance tests (in Portuguese). |
+| [Release 2.8 test plan](docs/quality/release-test-plan.md) | Current release matrix, evidence and remaining acceptance tests (in Portuguese). |
 | [Changelog](CHANGELOG.md) | Release history, changes and known limitations. |
 
 ## Project status
 
-**Arestrix 2.6.0** is the current release (2026-11-02). The Studio runs on Windows and Linux;
-programs generated from a graph currently target Windows. APIs, file formats and command-line flags
+**Arestrix 2.10.0** is the current release (2026-11-13). The Studio runs on Windows and Linux;
+generated pipelines compile with the platform toolchain. APIs, file formats and command-line flags
 may still change between minor releases. See the [changelog](CHANGELOG.md) for the current
-limitations. The Windows installer and code signing are included; clean-machine validation, the
-Linux package and the full test matrix are still pending. Track them in the
+limitations. The Windows installer and the Linux tarball and `.deb` are generated and validated;
+clean-machine validation, the Linux AppImage and the macOS matrix are still pending. Track them in the
 [test audit log](docs/quality/test-audit-log.md) and the
-[Beta 2.3 test plan](docs/quality/beta2.3-test-plan.md). Windows artifacts are signed by
-[SignPath Foundation](https://signpath.org) when signing is enabled; see the
-[code signing policy](CODE_SIGNING.md).
+[Release 2.8 test plan](docs/quality/release-test-plan.md).
 
 ## Security
 
 - Report vulnerabilities privately according to [SECURITY.md](SECURITY.md).
 - Read the [security and governance model](docs/security/governance.md).
-- Read the [code signing policy](CODE_SIGNING.md) and [privacy policy](PRIVACY.md).
+- Read the [privacy policy](PRIVACY.md).
 - Check [dependency advisories](docs/security/dependency-advisories.md) before upgrading npm
   packages.
 - Third-party components and licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

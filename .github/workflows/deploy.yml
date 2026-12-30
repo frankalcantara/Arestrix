@@ -4,7 +4,7 @@ name: Deploy portable build
 # gate and publishes a ready-to-run Windows x64 portable package.
 #
 # - push to main  -> updates the rolling `latest` pre-release
-# - tag v*        -> publishes/updates the release for that tag
+# - tag v*        -> publishes/updates a stable release for that tag
 # - manual run    -> same rules, based on the selected branch/tag
 
 on:
@@ -15,7 +15,6 @@ on:
 
 permissions:
   contents: write
-  actions: read
 
 concurrency:
   group: deploy-${{ github.ref }}
@@ -32,13 +31,17 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           submodules: recursive
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        # zizmor: ignore[cache-poisoning] deploy runs only on push to main and
+        # tags; caches written by pull_request runs are scoped to the PR merge
+        # ref and cannot be restored here. See .github/AUTOMATION.md.
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -47,7 +50,7 @@ jobs:
         run: npm ci
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.11"
 
@@ -55,7 +58,9 @@ jobs:
       # pinned by version and SHA-256 in scripts/fetch_onnxruntime.py; the cache
       # keeps the ~36 MB extracted runtime between runs.
       - name: Cache ONNX Runtime + DirectML
-        uses: actions/cache@v4
+        # zizmor: ignore[cache-poisoning] same reasoning as setup-node above:
+        # only runs with push access to main can write this key.
+        uses: actions/cache@v6.1.0
         with:
           path: ${{ runner.temp }}/arestrix-deps/onnxruntime-directml
           key: onnxruntime-directml-ort1.24.4-dml1.15.4
@@ -77,81 +82,7 @@ jobs:
         shell: bash
         run: |
           version=$(cat version.txt)
-          numeric=$(echo "$version" | sed -E 's/^([0-9]+)\.([0-9]+)\.([0-9]+).*/\1.\2.\3.0/')
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "numeric=$numeric" >> "$GITHUB_OUTPUT"
-
-      # Optional SignPath Foundation signing. Set the repository variable
-      # SIGNPATH_ENABLED=true and configure the vars/secrets documented in
-      # signpath/README.md. Without it, the unsigned release flow remains.
-      - name: Verify Windows metadata for SignPath
-        if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        run: |
-          $expected = '${{ steps.product.outputs.version }}'
-          foreach ($name in @('arestrix.exe','arestrix-cli.exe','arestrix-gateway.exe','arestrix-memory.exe')) {
-            $v = (Get-Item (Join-Path 'build' $name)).VersionInfo
-            if ($v.ProductName -ne 'Arestrix' -or $v.CompanyName -ne 'Arestrix' -or $v.ProductVersion -ne $expected -or $v.FileVersion -ne $expected) {
-              throw "$name metadata mismatch: ProductName=$($v.ProductName) ProductVersion=$($v.ProductVersion) FileVersion=$($v.FileVersion) CompanyName=$($v.CompanyName)"
-            }
-          }
-
-      - name: Package unsigned binaries
-        if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        run: |
-          $binaries = @('arestrix.exe','arestrix-cli.exe','arestrix-gateway.exe','arestrix-memory.exe')
-          foreach ($name in $binaries) {
-            if (-not (Test-Path (Join-Path 'build' $name))) { throw "missing build/$name" }
-          }
-          Compress-Archive -Path ($binaries | ForEach-Object { Join-Path 'build' $_ }) `
-            -DestinationPath unsigned-binaries.zip -Force
-
-      - name: Upload unsigned binaries
-        id: upload_unsigned_binaries
-        if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v4
-        with:
-          name: arestrix-unsigned-binaries
-          path: unsigned-binaries.zip
-          archive: false
-          if-no-files-found: error
-
-      - name: Sign binaries with SignPath Foundation
-        if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
-        uses: signpath/github-action-submit-signing-request@v3
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-          artifact-configuration-slug: ${{ vars.SIGNPATH_BINARIES_ARTIFACT_CONFIG_SLUG }}
-          github-artifact-id: ${{ steps.upload_unsigned_binaries.outputs.artifact-id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 1800
-          output-artifact-directory: signed-binaries
-          parameters: |
-            version: "${{ steps.product.outputs.version }}"
-
-      - name: Install signed binaries
-        if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        run: |
-          $requireTrusted = '${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}' -ne 'test-signing'
-          $signed = @(Get-ChildItem signed-binaries -Filter *.exe -Recurse)
-          if ($signed.Count -lt 4) { throw "expected 4 signed binaries, found $($signed.Count)" }
-          foreach ($file in $signed) {
-            $sig = Get-AuthenticodeSignature $file.FullName
-            if (-not $sig.SignerCertificate) { throw "$($file.Name): no Authenticode signer" }
-            if ($requireTrusted -and $sig.Status -ne 'Valid') { throw "$($file.Name): signature status $($sig.Status)" }
-            Write-Host "$($file.Name): $($sig.Status) / $($sig.SignerCertificate.Subject)"
-            Copy-Item $file.FullName (Join-Path 'build' $file.Name) -Force
-          }
-
-      - name: Refresh release manifest after signing
-        if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
-        run: python scripts/release_manifest.py
 
       # Stages the portable folder, runs the CLI smoke tests, writes the
       # ZIP + SHA-256 sidecar and compiles the Inno Setup installer from the
@@ -161,48 +92,6 @@ jobs:
 
       - name: Build portable package and installer
         run: python scripts/package_release.py --installer --require-onnx --require-directml
-
-      - name: Upload unsigned installer
-        id: upload_unsigned_installer
-        if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v4
-        with:
-          name: arestrix-unsigned-installer
-          path: release/*-setup.exe
-          archive: false
-          if-no-files-found: error
-
-      - name: Sign installer with SignPath Foundation
-        if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
-        uses: signpath/github-action-submit-signing-request@v3
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-          artifact-configuration-slug: ${{ vars.SIGNPATH_INSTALLER_ARTIFACT_CONFIG_SLUG }}
-          github-artifact-id: ${{ steps.upload_unsigned_installer.outputs.artifact-id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 1800
-          output-artifact-directory: signed-installer
-          parameters: |
-            versionNumeric: "${{ steps.product.outputs.numeric }}"
-
-      - name: Install signed installer
-        if: vars.SIGNPATH_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
-        run: |
-          $requireTrusted = '${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}' -ne 'test-signing'
-          $setup = Get-ChildItem signed-installer -Filter *-setup.exe -Recurse | Select-Object -First 1
-          if (-not $setup) { throw "signed installer not found" }
-          $sig = Get-AuthenticodeSignature $setup.FullName
-          if (-not $sig.SignerCertificate) { throw "$($setup.Name): no Authenticode signer" }
-          if ($requireTrusted -and $sig.Status -ne 'Valid') { throw "$($setup.Name): signature status $($sig.Status)" }
-          Write-Host "$($setup.Name): $($sig.Status) / $($sig.SignerCertificate.Subject)"
-          Copy-Item $setup.FullName (Join-Path 'release' $setup.Name) -Force
-          $hash = (Get-FileHash (Join-Path 'release' $setup.Name) -Algorithm SHA256).Hash.ToLower()
-          "$hash  $($setup.Name)" | Set-Content -Path (Join-Path 'release' "$($setup.Name).sha256") -Encoding ascii
 
       - name: Smoke-test installer
         shell: pwsh
@@ -254,11 +143,12 @@ jobs:
           fi
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@v3.1.0
         with:
           tag_name: ${{ steps.target.outputs.tag }}
           name: ${{ steps.target.outputs.name }}
-          prerelease: true
+          # `main` keeps the rolling pre-release; a version tag is a stable release.
+          prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
           overwrite_files: true
           fail_on_unmatched_files: true
           body: |
@@ -300,15 +190,13 @@ jobs:
 
             - `*.zip.sha256`, `*-setup.exe.sha256`, `SHA256SUMS`, `SBOM.json` and
               `release-manifest.json` are attached to this release.
-            - Tagged releases are Authenticode-signed by SignPath Foundation when signing is
-              enabled. See the
-              [code signing policy](https://github.com/frankalcantara/Arestrix/blob/main/CODE_SIGNING.md)
-              and [privacy policy](https://github.com/frankalcantara/Arestrix/blob/main/PRIVACY.md).
+            - The Windows binaries and installer are distributed unsigned; verify the
+              published SHA-256 hashes and manifests. See the
+              [privacy policy](https://github.com/frankalcantara/Arestrix/blob/main/PRIVACY.md).
             - No API keys or user data are included.
 
-            This is a rolling pre-release built from the latest `main`; the
-            manifest records the exact commit. For a fully validated build, run
-            `python scripts/release_check.py` (with E2E) from a clean tree.
+            The manifest records the exact commit. For a fully validated build,
+            run `python scripts/release_check.py` (with E2E) from a clean tree.
           files: |
             release/*.zip
             release/*.zip.sha256

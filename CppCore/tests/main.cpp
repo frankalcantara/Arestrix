@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <sstream>
@@ -20,6 +21,7 @@
 
 #include "compiler/TaskflowGenerator.hpp"
 #include "mcp/McpClient.hpp"
+#include "rt/CreditAuditExecutor.hpp"
 #include "core/Graph.hpp"
 #include "memory/MemoryStore.hpp"
 #include "memory/MemoryService.hpp"
@@ -38,6 +40,7 @@
 #include "memory/MemoryRanker.hpp"
 #include "memory/EmbeddingProvider.hpp"
 #include "memory/MemoryClaimExtractor.hpp"
+#include "memory/MemoryGate.hpp"
 #include "memory/MemoryFacets.hpp"
 #include "memory/MemoryAnchors.hpp"
 #include "memory/MemoryBridges.hpp"
@@ -47,6 +50,7 @@
 #include "memory/MemoryVectorIndex.hpp"
 #include "platform/Process.hpp"
 #include "project/OpenableFiles.hpp"
+#include "project/ProjectArchive.hpp"
 #include "libraries/GitHubSource.hpp"
 #include "project/GitSyncService.hpp"
 #include "project/MemoryDatabaseGuard.hpp"
@@ -856,6 +860,130 @@ TEST(subflow_callable_emits_native_function) {
     }
 }
 
+TEST(nested_subflow_callable_emits_prefixed_functions) {
+    using taskforge::compiler::TaskflowGenerator;
+    json grandchildSchema = {
+        {"version", "1.0.0"},
+        {"metadata", {{"graphName", "Grandchild"}, {"projectId", "test"}, {"targetStandard", "C++20"}}},
+        {"nodes", json::array({
+            json{{"id", "grand_task"}, {"label", "GrandTask"}, {"type", "static"},
+                 {"position", {{"x", 0}, {"y", 0}}},
+                 {"inputs", json::array()}, {"outputs", json::array()},
+                 {"parameters", json::object()}, {"customLambdaBody", "std::cout << \"grand\\n\";"}}
+        })},
+        {"edges", json::array()}
+    };
+    json childSchema = {
+        {"version", "1.0.0"},
+        {"metadata", {{"graphName", "Child"}, {"projectId", "test"}, {"targetStandard", "C++20"}}},
+        {"nodes", json::array({
+            json{{"id", "child_caller"}, {"label", "ChildCaller"}, {"type", "agent"},
+                 {"position", {{"x", 0}, {"y", 0}}},
+                 {"inputs", json::array()},
+                 {"outputs", json::array({json{{"id", "child_out_call"}, {"name", "call"}, {"direction", "output"}, {"type", "call"}}})},
+                 {"parameters", json::object()}, {"customLambdaBody", ""}},
+            json{{"id", "grandchild"}, {"label", "GrandchildNode"}, {"type", "subflow"},
+                 {"position", {{"x", 300}, {"y", 0}}},
+                 {"inputs", json::array()}, {"outputs", json::array()},
+                 {"parameters", json::object()}, {"customLambdaBody", ""},
+                 {"childGraph", grandchildSchema}}
+        })},
+        {"edges", json::array({
+            json{{"id", "child_call_grand"}, {"sourceNodeId", "child_caller"}, {"sourcePortId", "child_out_call"},
+                 {"targetNodeId", "grandchild"}, {"targetPortId", "grandchild_in"}, {"kind", "call"},
+                 {"callSettings", {{"maxCalls", 1}, {"onError", "fail"}}}}
+        })}
+    };
+    json schema = {
+        {"version", "1.0.0"},
+        {"metadata", {{"graphName", "Parent"}, {"projectId", "test"}, {"targetStandard", "C++20"}}},
+        {"nodes", json::array({
+            json{{"id", "caller"}, {"label", "Caller"}, {"type", "agent"},
+                 {"position", {{"x", 0}, {"y", 0}}},
+                 {"inputs", json::array()},
+                 {"outputs", json::array({json{{"id", "caller_out_call"}, {"name", "call"}, {"direction", "output"}, {"type", "call"}}})},
+                 {"parameters", json::object()}, {"customLambdaBody", ""}},
+            json{{"id", "child"}, {"label", "Child"}, {"type", "subflow"},
+                 {"position", {{"x", 300}, {"y", 0}}},
+                 {"inputs", json::array()}, {"outputs", json::array()},
+                 {"parameters", json::object()}, {"customLambdaBody", ""},
+                 {"childGraph", childSchema}}
+        })},
+        {"edges", json::array({
+            json{{"id", "call_child"}, {"sourceNodeId", "caller"}, {"sourcePortId", "caller_out_call"},
+                 {"targetNodeId", "child"}, {"targetPortId", "child_in"}, {"kind", "call"},
+                 {"callSettings", {{"maxCalls", 1}, {"onError", "fail"}}}}
+        })}
+    };
+    taskforge::core::Graph graph;
+    graph.fromJson(schema);
+    auto sources = TaskflowGenerator::generateSubflowSources(graph);
+    CHECK(sources.count("subflows.cpp") == 1);
+    if (sources.count("subflows.cpp")) {
+        const std::string& code = sources["subflows.cpp"];
+        CHECK(code.find("arx_subflow_0_child") != std::string::npos);
+        CHECK(code.find("arx_subflow_n0_child_0_grandchild") != std::string::npos);
+        CHECK(code.find("namespace arx_subflow_n0_child_0_grandchild") != std::string::npos);
+    }
+}
+
+TEST(pipeline_subflow_emits_structured_outputs) {
+    using taskforge::compiler::TaskflowGenerator;
+    json childSchema = {
+        {"version", "1.0.0"},
+        {"metadata", {{"graphName", "PipelineChild"}, {"projectId", "test"}, {"targetStandard", "C++20"}}},
+        {"nodes", json::array({
+            json{{"id", "produce"}, {"label", "Produce"}, {"type", "static"},
+                 {"position", {{"x", 0}, {"y", 0}}},
+                 {"inputs", json::array()}, {"outputs", json::array()},
+                 {"parameters", json::object()}, {"customLambdaBody", "std::cout << \"ok\\n\";"}},
+            json{{"id", "deliver"}, {"label", "Relatorio"}, {"type", "output"},
+                 {"position", {{"x", 300}, {"y", 0}}},
+                 {"inputs", json::array()}, {"outputs", json::array()},
+                 {"parameters", json::object()}, {"customLambdaBody", ""},
+                 {"outputSettings", json{{"sourcePath", ".arestrix/out/produce.txt"}}}}
+        })},
+        {"edges", json::array()}
+    };
+    json pipelineInterface = {
+        {"input", json{{"name", "Entrada"}}},
+        {"outputs", json::array({json{{"name", "Relatorio"}, {"path", ".arestrix/out/produce.txt"}}})}
+    };
+    json schema = {
+        {"version", "1.0.0"},
+        {"metadata", {{"graphName", "Parent"}, {"projectId", "test"}, {"targetStandard", "C++20"}}},
+        {"nodes", json::array({
+            json{{"id", "caller"}, {"label", "Caller"}, {"type", "call"},
+                 {"position", {{"x", 0}, {"y", 0}}},
+                 {"inputs", json::array()},
+                 {"outputs", json::array({json{{"id", "caller_out_call"}, {"name", "call"}, {"direction", "output"}, {"type", "call"}}})},
+                 {"parameters", json::object()}, {"customLambdaBody", ""}},
+            json{{"id", "child"}, {"label", "Child"}, {"type", "subflow"},
+                 {"position", {{"x", 300}, {"y", 0}}},
+                 {"inputs", json::array()}, {"outputs", json::array()},
+                 {"parameters", json::object()}, {"customLambdaBody", ""},
+                 {"childGraph", childSchema}, {"pipelineInterface", pipelineInterface}}
+        })},
+        {"edges", json::array({
+            json{{"id", "call_child"}, {"sourceNodeId", "caller"}, {"sourcePortId", "caller_out_call"},
+                 {"targetNodeId", "child"}, {"targetPortId", "child_in"}, {"kind", "call"},
+                 {"callSettings", {{"maxCalls", 1}, {"onError", "fail"}}}}
+        })}
+    };
+    taskforge::core::Graph graph;
+    graph.fromJson(schema);
+    auto sources = TaskflowGenerator::generateSubflowSources(graph);
+    CHECK(sources.count("subflows.cpp") == 1);
+    if (sources.count("subflows.cpp")) {
+        const std::string& code = sources["subflows.cpp"];
+        CHECK(code.find("arx_pipeline") != std::string::npos);
+        CHECK(code.find("kind") != std::string::npos);
+        CHECK(code.find("outputs") != std::string::npos);
+        CHECK(code.find("Relatorio") != std::string::npos);
+        CHECK(code.find("arx_outputs.push_back") != std::string::npos);
+    }
+}
+
 TEST(call_vertex_compiles_flow_call) {
     using taskforge::compiler::TaskflowGenerator;
     auto port = [](const std::string& id, const std::string& dir, const std::string& type) {
@@ -1475,6 +1603,7 @@ TEST(generator_injects_memory_context_for_enabled_agent) {
     CHECK(src.find("#include \"memory/MemoryService.hpp\"") != std::string::npos);
     CHECK(src.find("memory.configure(projectId, arx_mem_persistent, arx_mem_persistent ? arx_mem_db : std::string(), arx_mem_readonly)") != std::string::npos);
     CHECK(src.find("memory.configureEmbeddings(projectId, arx_embedding_config)") != std::string::npos);
+    CHECK(src.find("memory.configureUtility(projectId, taskforge::Json::parse(") != std::string::npos);
     CHECK(src.find("memory.configureMaintenance(projectId, taskforge::memory::maintenanceConfigFromJson("
                    "taskforge::Json::parse(") != std::string::npos);
     CHECK(src.find("\"consolidationMode\":\"idle\"") != std::string::npos);
@@ -1589,6 +1718,20 @@ TEST(generator_injects_memory_context_for_enabled_agent) {
     CHECK(consultSrc.find("\"memory_state_set\"") == std::string::npos);
     CHECK(consultSrc.find("\"memory_state_get\"") != std::string::npos);
     CHECK(consultSrc.find("catch (const std::exception& arx_mem_err)") == std::string::npos);
+
+    // O portao de politica da memoria chega ao spec do agente com provedor/modelo
+    // configuraveis; trocar Jev por local/API e apenas configuracao.
+    json gateSchema = consultSchema;
+    gateSchema["nodes"][1]["agentSettings"]["memory"]["gate"] = json{
+        {"mode", "enforce"}, {"provider", "jev"}, {"model", "system-one"},
+        {"maxSearches", 2}, {"maxBriefChars", 1200}};
+    taskforge::core::Graph gateGraph;
+    gateGraph.fromJson(gateSchema);
+    std::string gateSrc = TaskflowGenerator::generateSource(gateGraph);
+    CHECK(gateSrc.find("\"memoryGate\":{") != std::string::npos);
+    CHECK(gateSrc.find("\"mode\":\"enforce\"") != std::string::npos);
+    CHECK(gateSrc.find("\"provider\":\"jev\"") != std::string::npos);
+    CHECK(gateSrc.find("\"model\":\"system-one\"") != std::string::npos);
 
     json offModeSchema = modeSchema;
     offModeSchema["nodes"][1]["agentSettings"]["memory"]["mode"] = "off";
@@ -4217,12 +4360,14 @@ TEST(memory_state_ttl_expires_on_read) {
     memory.closeProject(pId);
     CHECK(memory.configure(pId, true, (root / "memory.db").string()));
     std::string error;
+    // TTL de 5s para nao flakar em runners lentos: a leitura imediata precisa
+    // acontecer antes da expiracao mesmo com o runner sob carga.
     CHECK(memory.declareStateKey(pId, "short", "project", taskforge::Json::object(),
-                                 1024, 1, "replace", 5, error));
+                                 1024, 5, "replace", 3, error));
     CHECK(memory.setState(pId, "short", "", "",
                           taskforge::Json::parse(R"({"v":1})"), false, 0, error).value("ok", false));
     CHECK(memory.getState(pId, "short", "", "", error).value("found", false));
-    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    std::this_thread::sleep_for(std::chrono::milliseconds(5200));
     const auto expired = memory.getState(pId, "short", "", "", error);
     CHECK(!expired.value("found", true));
     CHECK(expired.value("expired", false));
@@ -4427,6 +4572,1874 @@ TEST(memory_trace_append_close_is_idempotent_and_counts_limits) {
     CHECK(store.getTrace(scope, "run-trace", "node").value("traceId", std::string()) == traceId);
     CHECK(store.getTrace(scope, "run-trace", "node")["steps"].size() == 2);
 
+    store.close();
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_knowledge_version_ignores_usage_columns) {
+    using taskforge::memory::MemoryStore;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-kv-usage-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const fs::path db = root / "memory.db";
+    const std::string scope = "project:kv-usage-test";
+    std::string error;
+    MemoryStore store(db.string());
+    CHECK(store.open(error));
+    CHECK(store.ensureScope(scope, "project", "", "kv-usage-test"));
+    const std::string subject = store.resolveNode(scope, "Guia", "entity");
+    const std::string object = store.resolveNode(scope, "4.5:1", "value");
+    const std::string edge = store.recordEdge(
+        scope, subject, object, "MENTIONS", taskforge::Json::object(),
+        "2026-01-01", "", 0.8, "active", "claim", "kv-test");
+    CHECK(!edge.empty());
+
+    auto execRaw = [&](const std::string& sql) {
+        sqlite3* raw = nullptr;
+        CHECK(sqlite3_open(db.string().c_str(), &raw) == SQLITE_OK);
+        CHECK(sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(raw);
+    };
+
+    const long long edgeVersion = store.knowledgeVersion();
+    execRaw("UPDATE memory_edge SET success_count=success_count+2,"
+            "failure_count=failure_count+1,utility=0.75,last_used='2026-02-01' "
+            "WHERE id='" + edge + "';");
+    CHECK(store.knowledgeVersion() == edgeVersion);
+    execRaw("UPDATE memory_edge SET status='rejected' WHERE id='" + edge + "';");
+    const long long statusVersion = store.knowledgeVersion();
+    CHECK(statusVersion > edgeVersion);
+    execRaw("UPDATE memory_edge SET dormant_at='2026-03-01' WHERE id='" + edge + "';");
+    CHECK(store.knowledgeVersion() > statusVersion);
+
+    execRaw("INSERT INTO memory_playbook(id,scope_id,task_type,title,steps_json,"
+            "preconditions_json,success_count,failure_count,confidence,status,source_ref,"
+            "evidence_json,created_at,updated_at) VALUES('pb-kv','" + scope +
+            "','t','T','[]','{}',0,0,0.5,'active','src','[]','2026-01-01','2026-01-01');");
+    const long long playbookVersion = store.knowledgeVersion();
+    execRaw("UPDATE memory_playbook SET success_count=3,failure_count=1,confidence=0.8 "
+            "WHERE id='pb-kv';");
+    CHECK(store.knowledgeVersion() == playbookVersion);
+    execRaw("UPDATE memory_playbook SET status='candidate' WHERE id='pb-kv';");
+    CHECK(store.knowledgeVersion() > playbookVersion);
+
+    execRaw("INSERT INTO memory_path_schema(id,scope_id,signature,created_at) "
+            "VALUES('psch-kv','" + scope + "','sig','2026-01-01');");
+    execRaw("INSERT INTO memory_path(id,scope_id,revision,schema_id,task_type,state,"
+            "intent_sample,access_json,created_at,updated_at) "
+            "VALUES('path-kv','" + scope + "',1,'psch-kv','t','active','','{}',"
+            "'2026-01-01','2026-01-01');");
+    execRaw("INSERT INTO memory_path_stats(path_id,success,failure,last_tau,uses,"
+            "distinct_inputs) VALUES('path-kv',1,0,0,1,1);");
+    const long long pathVersion = store.knowledgeVersion();
+    execRaw("UPDATE memory_path_stats SET success=9,uses=9,distinct_inputs=9 "
+            "WHERE path_id='path-kv';");
+    CHECK(store.knowledgeVersion() == pathVersion);
+
+    store.close();
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_outbox_drains_once) {
+    using taskforge::memory::MemoryCreditEvent;
+    using taskforge::memory::MemoryService;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-outbox-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "credit-outbox-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    MemoryCreditEvent event;
+    event.traceId = "trace-outbox";
+    event.itemKey = "claim:outbox";
+    event.taskType = "t";
+    event.kind = "citation";
+    event.origin = "origin-outbox";
+    event.deltaSuccess = 0.5;
+    CHECK(memory.appendCreditOutbox(projectId, {event}));
+    const auto drained = memory.drainCreditOutbox(projectId);
+    CHECK(drained.value("ok", false));
+    CHECK(drained.value("drained", 0LL) == 1);
+    const auto summary = memory.creditSummary(projectId);
+    CHECK(summary.value("ok", false));
+    CHECK(summary["summary"].value("events", 0LL) == 1);
+    CHECK(memory.drainCreditOutbox(projectId).value("drained", -1LL) == 0);
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_lexical_search_uses_ledger_ranking) {
+    using taskforge::memory::MemoryCreditEvent;
+    using taskforge::memory::MemoryHitRef;
+    using taskforge::memory::MemoryService;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-ledger-lexical-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "ledger-lexical-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    const std::string lessonId =
+        memory.recordLesson(projectId, "code", "t", "regra ledger lexical");
+    CHECK(!lessonId.empty());
+    CHECK(memory.configureUtility(projectId,
+        taskforge::Json::parse(R"({"utility":{"source":"ledger"}})")));
+    auto* telemetry = memory.telemetryStore(projectId);
+    CHECK(telemetry != nullptr);
+    MemoryCreditEvent event;
+    event.traceId = "trace-ledger-lexical";
+    event.itemKey = "lesson:" + lessonId;
+    event.taskType = "code";
+    event.kind = "citation";
+    event.deltaSuccess = 1.0;
+    CHECK(telemetry->recordCreditEvents("project:" + projectId, {event}));
+    std::vector<MemoryHitRef> hits;
+    const std::string result = memory.searchContext(
+        projectId, "ledger", 5, {"code"}, &hits, "run", "node");
+    CHECK(result.find("BUSCA LEXICAL") != std::string::npos);
+    CHECK(result.find(lessonId) != std::string::npos);
+    CHECK(!hits.empty());
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_audit_reassigns_failure_by_ablation) {
+    using taskforge::memory::MemoryCreditEvent;
+    using taskforge::memory::MemoryService;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-audit-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "credit-audit-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    CHECK(memory.configureCreditAudit(projectId,
+        taskforge::Json::parse(R"({"creditAudit":{"enabled":true}})")));
+    auto* telemetry = memory.telemetryStore(projectId);
+    auto* knowledge = memory.store(projectId);
+    CHECK(telemetry != nullptr);
+    CHECK(knowledge != nullptr);
+    const long long versionBefore = knowledge->knowledgeVersion();
+    const std::string scope = "project:" + projectId;
+    auto credit = [&](const std::string& trace, const std::string& item, const std::string& kind,
+                      double success, double failure) {
+        MemoryCreditEvent event;
+        event.traceId = trace;
+        event.itemKey = item;
+        event.taskType = "class";
+        event.kind = kind;
+        event.origin = "origin";
+        event.deltaSuccess = success;
+        event.deltaFailure = failure;
+        CHECK(telemetry->recordCreditEvents(scope, {event}));
+    };
+    credit("t1", "claim:c71", "citation", 1.0, 0.0);
+    credit("t4b", "claim:c71", "citation", 0.0, 1.0);
+    const auto request = taskforge::Json::parse(R"({
+        "traceId":"t4b",
+        "taskType":"class",
+        "weight":1.0,
+        "delivered":["claim:c52","claim:c71","claim:c86"],
+        "cited":["claim:c71"],
+        "arms":[
+            {"kind":"baseline","ok":false},
+            {"kind":"no_memory","ok":true},
+            {"kind":"ablate","items":["claim:c52"],"ok":false},
+            {"kind":"ablate","items":["claim:c71"],"ok":false},
+            {"kind":"ablate","items":["claim:c86"],"ok":true}
+        ]
+    })");
+    const auto result = memory.runCreditAudit(projectId, request);
+    CHECK(result.value("ok", false));
+    CHECK(result.value("status", std::string()) == "applied");
+    CHECK(result["decisive"].size() == 1);
+    CHECK(result["decisive"][0].get<std::string>() == "claim:c86");
+    const double c71 = telemetry->utilityFor(scope, "claim:c71", "class").value("utility", 0.0);
+    const double c86 = telemetry->utilityFor(scope, "claim:c86", "class").value("utility", 0.0);
+    CHECK(std::abs(c71 - 2.0 / 3.0) < 1e-9);
+    CHECK(std::abs(c86 - 1.0 / 3.0) < 1e-9);
+    CHECK(knowledge->knowledgeVersion() == versionBefore);
+    const long long eventsAfterFirst = telemetry->creditSummary(scope).value("events", 0LL);
+    const auto again = memory.runCreditAudit(projectId, request);
+    CHECK(again.value("ok", false));
+    CHECK(telemetry->creditSummary(scope).value("events", 0LL) == eventsAfterFirst);
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_audit_skips_when_no_memory_fails_or_infra) {
+    using taskforge::memory::MemoryService;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-audit-skip-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "credit-audit-skip-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    const auto base = taskforge::Json::parse(R"({
+        "traceId":"t4b","taskType":"class","weight":1.0,
+        "delivered":["claim:c52","claim:c71","claim:c86"],"cited":["claim:c71"]
+    })");
+    auto noMemory = base;
+    noMemory["arms"] = taskforge::Json::parse(R"([
+        {"kind":"baseline","ok":false},
+        {"kind":"no_memory","ok":false},
+        {"kind":"ablate","items":["claim:c86"],"ok":true}
+    ])");
+    const auto noAdjust = memory.runCreditAudit(projectId, noMemory);
+    CHECK(noAdjust.value("status", std::string()) == "no_adjustment");
+
+    auto infra = base;
+    infra["arms"] = taskforge::Json::parse(R"([
+        {"kind":"baseline","ok":false},
+        {"kind":"ablate","items":["claim:c86"],"ok":true,"infra":true}
+    ])");
+    const auto inconclusive = memory.runCreditAudit(projectId, infra);
+    CHECK(inconclusive.value("status", std::string()) == "inconclusive");
+    CHECK(inconclusive.value("reason", std::string()) == "infra_failure");
+
+    auto unstable = base;
+    unstable["repetitions"] = 2;
+    unstable["arms"] = taskforge::Json::parse(R"([
+        {"kind":"baseline","ok":false},
+        {"kind":"no_memory","ok":true},
+        {"kind":"ablate","items":["claim:c86"],"ok":true},
+        {"kind":"ablate","items":["claim:c86"],"ok":false}
+    ])");
+    const auto unstableResult = memory.runCreditAudit(projectId, unstable);
+    CHECK(unstableResult.value("status", std::string()) == "inconclusive");
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_validator_audit_computes_wilson_weight) {
+    using taskforge::memory::MemoryService;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-validator-audit-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "validator-audit-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    for (int i = 0; i < 20; ++i) {
+        const auto result = memory.recordValidatorAudit(projectId, taskforge::Json{
+            {"validator", "v1"},
+            {"traceId", "trace-" + std::to_string(i)},
+            {"reviewer", "human"},
+            {"verdict", i < 3 ? "rejected" : "accepted"}});
+        CHECK(result.value("ok", false));
+    }
+    const auto summary = memory.validatorAuditSummary(projectId, "v1");
+    CHECK(summary.value("ok", false));
+    const auto stats = summary["validator"];
+    CHECK(stats.value("audits", 0LL) == 20);
+    CHECK(stats.value("rejections", 0LL) == 3);
+    CHECK(std::abs(stats.value("divergence", 0.0) - 0.15) < 1e-9);
+    CHECK(std::abs(stats.value("weight", 0.0) - 0.85) < 1e-9);
+    CHECK(stats.value("wilsonLow", 0.0) > 0.04);
+    CHECK(stats.value("wilsonHigh", 0.0) < 0.37);
+    CHECK(std::abs(memory.validatorWeight(projectId, "v1") - 0.85) < 1e-9);
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_audit_sampler_uses_executor) {
+    using taskforge::memory::CreditAuditExecutionRequest;
+    using taskforge::memory::CreditAuditExecutionResult;
+    using taskforge::memory::MemoryService;
+    using taskforge::memory::MemoryTaskSnapshotRecord;
+    using taskforge::memory::MemoryTraceRecord;
+    using taskforge::memory::MemoryValidationRecord;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-audit-sampler-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "credit-audit-sampler-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    CHECK(memory.configureCreditAudit(projectId, taskforge::Json::parse(
+        R"({"creditAudit":{"enabled":true,"sampleRate":1.0,"maxAuditsPerDay":20,"maxTokensPerDay":100}})")));
+    auto* telemetry = memory.telemetryStore(projectId);
+    CHECK(telemetry != nullptr);
+    const std::string scope = "project:" + projectId;
+    MemoryTraceRecord trace;
+    trace.traceId = "trace-sampler";
+    trace.scopeId = scope;
+    trace.runId = "run1";
+    trace.nodeId = "node1";
+    trace.taskType = "class";
+    trace.inputHash = "input-hash";
+    trace.outcome = "failure";
+    CHECK(telemetry->appendTrace(trace, taskforge::Json{{"kind", "test"}}));
+    taskforge::memory::MemoryEpisodeRecord episode;
+    episode.scopeId = scope;
+    episode.runId = "run1";
+    episode.nodeId = "node1";
+    episode.kind = "task";
+    episode.content = "audit sampler task";
+    episode.taskType = "class";
+    episode.outcome = "failure";
+    const std::string episodeId = telemetry->recordEpisode(episode);
+    CHECK(!episodeId.empty());
+    MemoryValidationRecord validation;
+    validation.scopeId = scope;
+    validation.runId = "run1";
+    validation.nodeId = "node1";
+    validation.episodeId = episodeId;
+    validation.validatorId = "v1";
+    validation.ok = false;
+    CHECK(!telemetry->recordValidation(validation).empty());
+    CHECK(telemetry->recordHit(scope, "run1", "node1", "edge:1", "fact",
+                                true, false, "failure"));
+    CHECK(telemetry->recordHit(scope, "run1", "node1", "edge:2", "fact",
+                                true, false, "failure"));
+    MemoryTaskSnapshotRecord snapshot;
+    snapshot.traceId = "trace-sampler";
+    snapshot.scopeId = scope;
+    snapshot.inputHash = "input-hash";
+    snapshot.inputJson = "{}";
+    snapshot.expiresAt = "2999-01-01T00:00:00Z";
+    CHECK(telemetry->saveTaskSnapshot(snapshot));
+
+    int calls = 0;
+    int budgetChecks = 0;
+    int budgetReconciles = 0;
+    memory.setCreditAuditBudget([&](const taskforge::Json& request) {
+        if (request.value("reconcile", false)) {
+            ++budgetReconciles;
+            CHECK(request.value("actualTokens", 0LL) == 10);
+        } else {
+            ++budgetChecks;
+        }
+        return taskforge::Json{{"ok", true}, {"allowed", true}};
+    });
+    memory.setCreditAuditExecutor([&](const CreditAuditExecutionRequest& request) {
+        ++calls;
+        CHECK(request.traceId == "trace-sampler");
+        CHECK(request.containerPlan.value("networkMode", std::string()) == "none");
+        CHECK(request.containerPlan.value("allowFallbackToHost", true) == false);
+        CreditAuditExecutionResult result;
+        result.ok = true;
+        result.tokens = 10;
+        result.arms = taskforge::Json::parse(R"([
+            {"kind":"baseline","ok":false},
+            {"kind":"no_memory","ok":true},
+            {"kind":"ablate","items":["edge:2"],"ok":true}
+        ])");
+        return result;
+    });
+    const auto first = memory.auditCredit(projectId);
+    CHECK(first.value("ok", false));
+    CHECK(first.value("selected", 0LL) == 1);
+    CHECK(first.value("applied", 0LL) == 1);
+    CHECK(calls == 1);
+    CHECK(budgetChecks == 1);
+    CHECK(budgetReconciles == 1);
+    const auto audit = telemetry->getCreditAudit(scope, "trace-sampler");
+    CHECK(audit.value("status", std::string()) == "applied");
+    const auto second = memory.auditCredit(projectId);
+    CHECK(second.value("ok", false));
+    CHECK(second.value("selected", 0LL) == 0);
+    CHECK(calls == 1);
+    memory.setCreditAuditBudget({});
+    memory.setCreditAuditExecutor({});
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_audit_sampler_marks_missing_snapshot) {
+    using taskforge::memory::MemoryService;
+    using taskforge::memory::MemoryTraceRecord;
+    using taskforge::memory::MemoryValidationRecord;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-audit-reason-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "credit-audit-reason-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    CHECK(memory.configureCreditAudit(projectId, taskforge::Json::parse(
+        R"({"creditAudit":{"enabled":true,"sampleRate":1.0}})")));
+    auto* telemetry = memory.telemetryStore(projectId);
+    CHECK(telemetry != nullptr);
+    const std::string scope = "project:" + projectId;
+    MemoryTraceRecord trace;
+    trace.traceId = "trace-no-snapshot";
+    trace.scopeId = scope;
+    trace.runId = "run2";
+    trace.nodeId = "node2";
+    trace.taskType = "class";
+    trace.outcome = "failure";
+    CHECK(telemetry->appendTrace(trace, taskforge::Json{{"kind", "test"}}));
+    taskforge::memory::MemoryEpisodeRecord episode;
+    episode.scopeId = scope;
+    episode.runId = "run2";
+    episode.nodeId = "node2";
+    episode.kind = "task";
+    episode.content = "no snapshot";
+    episode.taskType = "class";
+    episode.outcome = "failure";
+    const std::string episodeId = telemetry->recordEpisode(episode);
+    CHECK(!episodeId.empty());
+    MemoryValidationRecord validation;
+    validation.scopeId = scope;
+    validation.runId = "run2";
+    validation.nodeId = "node2";
+    validation.episodeId = episodeId;
+    validation.validatorId = "v1";
+    validation.ok = false;
+    CHECK(!telemetry->recordValidation(validation).empty());
+    CHECK(telemetry->recordHit(scope, "run2", "node2", "edge:1", "fact",
+                                true, false, "failure"));
+    const auto result = memory.auditCredit(projectId);
+    CHECK(result.value("ok", false));
+    CHECK(result.value("selected", 0LL) == 0);
+    CHECK(result.value("notAuditable", 0LL) == 1);
+    const auto audit = telemetry->getCreditAudit(scope, "trace-no-snapshot");
+    CHECK(audit.value("status", std::string()) == "not_auditable");
+    CHECK(audit.value("reason", std::string()) == "no_snapshot");
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_audit_container_plan_is_restricted) {
+    using taskforge::memory::MemoryService;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-audit-container-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "credit-audit-container-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    CHECK(memory.configureCreditAudit(projectId, taskforge::Json::parse(R"({
+        "creditAudit":{"enabled":true,"containerImage":"arestrix/audit:test",
+        "containerMemoryMB":640,"containerTimeoutSeconds":120,"containerPidsLimit":128}
+    })")));
+    const auto plan = memory.creditAuditContainerPlan(
+        projectId, taskforge::Json{{"workspaceRef", "/tmp/arm-a"}});
+    CHECK(plan.value("image", std::string()) == "arestrix/audit:test");
+    CHECK(plan.value("isolation", std::string()) == "container");
+    CHECK(plan.value("networkMode", std::string()) == "none");
+    CHECK(plan.value("rootFilesystem", std::string()) == "read_only");
+    CHECK(plan.value("allowFallbackToHost", true) == false);
+    CHECK(plan.value("memoryMB", 0LL) == 640);
+    CHECK(plan.value("timeoutSeconds", 0LL) == 120);
+    CHECK(plan.value("pidsLimit", 0LL) == 128);
+    CHECK(plan.value("secretsMounted", true) == false);
+    CHECK(plan.value("memoryDatabasesMounted", true) == false);
+    CHECK(plan.value("oneContainerPerArm", false));
+    CHECK(plan["workspace"].value("source", std::string()) == "/tmp/arm-a");
+    CHECK(plan["allowedTools"].size() == 6);
+    CHECK(plan["disabledTools"].size() == 7);
+    CHECK(plan["mcpServers"].size() == 0);
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_audit_marks_missing_container) {
+    using taskforge::memory::MemoryService;
+    using taskforge::memory::MemoryTraceRecord;
+    using taskforge::memory::MemoryValidationRecord;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-audit-no-container-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "audit-no-container-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    CHECK(memory.configureCreditAudit(projectId, taskforge::Json::parse(
+        R"({"creditAudit":{"enabled":true,"sampleRate":1.0}})")));
+    memory.setCreditAuditContainerProbe([]() { return false; });
+    auto* telemetry = memory.telemetryStore(projectId);
+    CHECK(telemetry != nullptr);
+    const std::string scope = "project:" + projectId;
+    MemoryTraceRecord trace;
+    trace.traceId = "trace-no-container";
+    trace.scopeId = scope;
+    trace.runId = "run3";
+    trace.nodeId = "node3";
+    trace.taskType = "class";
+    trace.outcome = "failure";
+    CHECK(telemetry->appendTrace(trace, taskforge::Json{{"kind", "test"}}));
+    taskforge::memory::MemoryEpisodeRecord episode;
+    episode.scopeId = scope;
+    episode.runId = "run3";
+    episode.nodeId = "node3";
+    episode.kind = "task";
+    episode.content = "no container";
+    episode.taskType = "class";
+    episode.outcome = "failure";
+    const std::string episodeId = telemetry->recordEpisode(episode);
+    CHECK(!episodeId.empty());
+    MemoryValidationRecord validation;
+    validation.scopeId = scope;
+    validation.runId = "run3";
+    validation.nodeId = "node3";
+    validation.episodeId = episodeId;
+    validation.validatorId = "v1";
+    validation.ok = false;
+    CHECK(!telemetry->recordValidation(validation).empty());
+    CHECK(telemetry->recordHit(scope, "run3", "node3", "edge:1", "fact",
+                                true, false, "failure"));
+    const auto result = memory.auditCredit(projectId);
+    CHECK(result.value("ok", false));
+    CHECK(result.value("containerAvailable", true) == false);
+    CHECK(result.value("notAuditable", 0LL) == 1);
+    const auto audit = telemetry->getCreditAudit(scope, "trace-no-container");
+    CHECK(audit.value("status", std::string()) == "not_auditable");
+    CHECK(audit.value("reason", std::string()) == "no_container");
+    memory.setCreditAuditContainerProbe({});
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_audit_sampler_stops_on_budget) {
+    using taskforge::memory::MemoryService;
+    using taskforge::memory::MemoryTaskSnapshotRecord;
+    using taskforge::memory::MemoryTraceRecord;
+    using taskforge::memory::MemoryValidationRecord;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-audit-budget-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const fs::path base = root / "base";
+    fs::create_directories(base, ec);
+    const std::string projectId = "audit-budget-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    CHECK(memory.configureCreditAudit(projectId, taskforge::Json::parse(
+        R"({"creditAudit":{"enabled":true,"sampleRate":1.0,"maxTokensPerDay":100}})")));
+    auto* telemetry = memory.telemetryStore(projectId);
+    CHECK(telemetry != nullptr);
+    const std::string scope = "project:" + projectId;
+    MemoryTraceRecord trace;
+    trace.traceId = "trace-budget";
+    trace.scopeId = scope;
+    trace.runId = "run-budget";
+    trace.nodeId = "node-budget";
+    trace.taskType = "class";
+    trace.outcome = "failure";
+    CHECK(telemetry->appendTrace(trace, taskforge::Json{{"kind", "test"}}));
+    taskforge::memory::MemoryEpisodeRecord episode;
+    episode.scopeId = scope;
+    episode.runId = "run-budget";
+    episode.nodeId = "node-budget";
+    episode.kind = "task";
+    episode.content = "budget";
+    episode.taskType = "class";
+    episode.outcome = "failure";
+    const std::string episodeId = telemetry->recordEpisode(episode);
+    CHECK(!episodeId.empty());
+    MemoryValidationRecord validation;
+    validation.scopeId = scope;
+    validation.runId = "run-budget";
+    validation.nodeId = "node-budget";
+    validation.episodeId = episodeId;
+    validation.validatorId = "v1";
+    validation.ok = false;
+    CHECK(!telemetry->recordValidation(validation).empty());
+    CHECK(telemetry->recordHit(scope, "run-budget", "node-budget", "missing-edge",
+                                "fact", true, false, "failure"));
+    MemoryTaskSnapshotRecord snapshot;
+    snapshot.traceId = "trace-budget";
+    snapshot.scopeId = scope;
+    snapshot.workspaceKind = "path";
+    snapshot.workspaceRef = base.string();
+    snapshot.expiresAt = "2999-01-01T00:00:00Z";
+    CHECK(telemetry->saveTaskSnapshot(snapshot));
+    int executorCalls = 0;
+    memory.setCreditAuditBudget([](const taskforge::Json&) {
+        return taskforge::Json{{"ok", true}, {"allowed", false},
+                               {"reason", "gateway_budget"}};
+    });
+    memory.setCreditAuditExecutor([&](const taskforge::memory::CreditAuditExecutionRequest&) {
+        ++executorCalls;
+        return taskforge::memory::CreditAuditExecutionResult{};
+    });
+    const auto result = memory.auditCredit(projectId);
+    CHECK(result.value("ok", false));
+    CHECK(result.value("budgetExhausted", 0LL) == 1);
+    CHECK(result.value("selected", -1LL) == 0);
+    CHECK(executorCalls == 0);
+    const auto audit = telemetry->getCreditAudit(scope, "trace-budget");
+    CHECK(audit.value("status", std::string()) == "budget_exhausted");
+    CHECK(audit.value("reason", std::string()) == "gateway_budget");
+    memory.setCreditAuditBudget({});
+    memory.setCreditAuditExecutor({});
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_audit_marks_external_and_expired) {
+    using taskforge::memory::MemoryService;
+    using taskforge::memory::MemoryTaskSnapshotRecord;
+    using taskforge::memory::MemoryTraceRecord;
+    using taskforge::memory::MemoryValidationRecord;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-audit-reasons-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const fs::path base = root / "base";
+    fs::create_directories(base, ec);
+    const std::string projectId = "audit-reasons-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    CHECK(memory.configureCreditAudit(projectId, taskforge::Json::parse(
+        R"({"creditAudit":{"enabled":true,"sampleRate":1.0,"maxSnapshotBytes":1024}})")));
+    auto* telemetry = memory.telemetryStore(projectId);
+    CHECK(telemetry != nullptr);
+    const std::string scope = "project:" + projectId;
+
+    auto addCase = [&](const std::string& traceId, const std::string& runId,
+                       const std::string& nodeId, const taskforge::Json& tools,
+                       const std::string& expiresAt) {
+        MemoryTraceRecord trace;
+        trace.traceId = traceId;
+        trace.scopeId = scope;
+        trace.runId = runId;
+        trace.nodeId = nodeId;
+        trace.taskType = "class";
+        trace.outcome = "failure";
+        CHECK(telemetry->appendTrace(trace, taskforge::Json{{"kind", "test"}}));
+        taskforge::memory::MemoryEpisodeRecord episode;
+        episode.scopeId = scope;
+        episode.runId = runId;
+        episode.nodeId = nodeId;
+        episode.kind = "task";
+        episode.content = "audit reason";
+        episode.taskType = "class";
+        episode.outcome = "failure";
+        episode.toolCalls = tools;
+        const std::string episodeId = telemetry->recordEpisode(episode);
+        CHECK(!episodeId.empty());
+        MemoryValidationRecord validation;
+        validation.scopeId = scope;
+        validation.runId = runId;
+        validation.nodeId = nodeId;
+        validation.episodeId = episodeId;
+        validation.validatorId = "v1";
+        validation.ok = false;
+        CHECK(!telemetry->recordValidation(validation).empty());
+        CHECK(telemetry->recordHit(scope, runId, nodeId, "missing-edge", "fact",
+                                    true, false, "failure"));
+        MemoryTaskSnapshotRecord snapshot;
+        snapshot.traceId = traceId;
+        snapshot.scopeId = scope;
+        snapshot.workspaceKind = "path";
+        snapshot.workspaceRef = base.string();
+        snapshot.expiresAt = expiresAt;
+        CHECK(telemetry->saveTaskSnapshot(snapshot));
+    };
+    addCase("trace-external", "run-ext", "node-ext",
+            taskforge::Json::parse(R"([{"tool":"mcp__demo"}])"),
+            "2999-01-01T00:00:00Z");
+    addCase("trace-expired", "run-exp", "node-exp",
+            taskforge::Json::array(), "2000-01-01T00:00:00Z");
+    const auto result = memory.auditCredit(projectId);
+    CHECK(result.value("ok", false));
+    CHECK(result.value("notAuditable", 0LL) == 2);
+    const auto external = telemetry->getCreditAudit(scope, "trace-external");
+    CHECK(external.value("status", std::string()) == "not_auditable");
+    CHECK(external.value("reason", std::string()) == "external_effects");
+    const auto expired = telemetry->getCreditAudit(scope, "trace-expired");
+    CHECK(expired.value("status", std::string()) == "not_auditable");
+    CHECK(expired.value("reason", std::string()) == "snapshot_expired");
+
+    const auto tooLarge = memory.saveTaskSnapshot(projectId, taskforge::Json{
+        {"traceId", "trace-big"},
+        {"inputHash", "h"},
+        {"input", taskforge::Json::object()},
+        {"workspaceKind", "path"},
+        {"workspaceRef", base.string()},
+        {"bytes", 2048}});
+    CHECK(tooLarge.value("ok", true) == false);
+    CHECK(tooLarge.value("reason", std::string()) == "snapshot_too_large");
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_audit_prepares_isolated_workspaces) {
+    using taskforge::memory::MemoryService;
+    using taskforge::memory::MemoryTaskSnapshotRecord;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-audit-workspace-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const fs::path base = root / "base";
+    fs::create_directories(base / "src", ec);
+    fs::create_directories(base / ".arestrix", ec);
+    fs::create_directories(base / "node_modules", ec);
+    {
+        std::ofstream out(base / "src" / "a.txt");
+        out << "conteudo";
+    }
+    {
+        std::ofstream out(base / ".arestrix" / "secret.txt");
+        out << "nao copiar";
+    }
+    {
+        std::ofstream out(base / "node_modules" / "x.txt");
+        out << "nao copiar";
+    }
+    const std::string projectId = "audit-workspace-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    CHECK(memory.configureCreditAudit(projectId, taskforge::Json::parse(
+        R"({"creditAudit":{"enabled":true}})")));
+    auto* telemetry = memory.telemetryStore(projectId);
+    CHECK(telemetry != nullptr);
+    const std::string scope = "project:" + projectId;
+    MemoryTaskSnapshotRecord snapshot;
+    snapshot.traceId = "trace-ws";
+    snapshot.scopeId = scope;
+    snapshot.workspaceKind = "path";
+    snapshot.workspaceRef = base.string();
+    snapshot.expiresAt = "2999-01-01T00:00:00Z";
+    CHECK(telemetry->saveTaskSnapshot(snapshot));
+    const auto prepared = memory.prepareCreditAuditWorkspaces(
+        projectId, "trace-ws", taskforge::Json::parse(R"(["baseline","ablate:c86"])"));
+    CHECK(prepared.value("ok", false));
+    CHECK(prepared["arms"].size() == 2);
+    const fs::path armA(prepared["arms"][0].value("workspace", std::string()));
+    const fs::path armB(prepared["arms"][1].value("workspace", std::string()));
+    CHECK(armA != armB);
+    CHECK(fs::exists(armA / "src" / "a.txt", ec));
+    CHECK(fs::exists(armB / "src" / "a.txt", ec));
+    CHECK(!fs::exists(armA / ".arestrix", ec));
+    CHECK(!fs::exists(armA / "node_modules", ec));
+    {
+        std::ofstream out(armA / "src" / "only-a.txt");
+        out << "a";
+    }
+    CHECK(fs::exists(armA / "src" / "only-a.txt", ec));
+    CHECK(!fs::exists(armB / "src" / "only-a.txt", ec));
+    CHECK(prepared["container"].value("networkMode", std::string()) == "none");
+    const auto cleanup = memory.cleanupCreditAuditWorkspaces(projectId, "trace-ws");
+    CHECK(cleanup.value("ok", false));
+    CHECK(!fs::exists(prepared.value("root", std::string()), ec));
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_rekey_moves_edge_events_to_claim_key) {
+    using taskforge::memory::MemoryCreditEvent;
+    using taskforge::memory::MemoryService;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-rekey-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "credit-rekey-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    auto* store = memory.store(projectId);
+    auto* telemetry = memory.telemetryStore(projectId);
+    CHECK(store != nullptr);
+    CHECK(telemetry != nullptr);
+    const std::string scope = "project:" + projectId;
+    const std::string nodeA = store->ensureNode(scope, "node-a", "entity", "A");
+    const std::string nodeB = store->ensureNode(scope, "node-b", "entity", "B");
+    CHECK(!nodeA.empty());
+    CHECK(!nodeB.empty());
+    const std::string edge = store->recordEdge(
+        scope, nodeA, nodeB, "USES", taskforge::Json(), "", "", 0.5, "active",
+        "agent", "", taskforge::Json::object(), "", "claim:rekey");
+    CHECK(!edge.empty());
+    MemoryCreditEvent event;
+    event.traceId = "trace-rekey";
+    event.itemKey = "edge:" + edge;
+    event.taskType = "class";
+    event.kind = "citation";
+    event.deltaFailure = 1.0;
+    CHECK(telemetry->recordCreditEvents(scope, {event}));
+    const auto result = memory.rekeyCreditItems(projectId);
+    CHECK(result.value("ok", false));
+    CHECK(result.value("moved", 0LL) == 1);
+    const auto rekeyed = telemetry->utilityFor(scope, "claim:rekey", "class");
+    CHECK(rekeyed.value("events", 0LL) == 1);
+    CHECK(std::abs(rekeyed.value("f", 0.0) - 1.0) < 1e-9);
+    CHECK(telemetry->utilityFor(scope, "edge:" + edge, "class").value("events", -1LL) == 0);
+    const auto again = memory.rekeyCreditItems(projectId);
+    CHECK(again.value("moved", -1LL) == 0);
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_audit_container_executor_runs_arms) {
+    using taskforge::memory::CreditAuditExecutionRequest;
+    using taskforge::memory::MemoryService;
+    using taskforge::memory::MemoryTaskSnapshotRecord;
+    namespace fs = std::filesystem;
+    namespace sb = taskforge::sandbox;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-audit-executor-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    const fs::path base = root / "base";
+    fs::create_directories(base, ec);
+    {
+        std::ofstream out(base / "input.txt");
+        out << "entrada";
+    }
+    const std::string projectId = "audit-executor-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    auto* telemetry = memory.telemetryStore(projectId);
+    CHECK(telemetry != nullptr);
+    const std::string scope = "project:" + projectId;
+    MemoryTaskSnapshotRecord snapshot;
+    snapshot.traceId = "trace-exec";
+    snapshot.scopeId = scope;
+    snapshot.workspaceKind = "path";
+    snapshot.workspaceRef = base.string();
+    snapshot.expiresAt = "2999-01-01T00:00:00Z";
+    CHECK(telemetry->saveTaskSnapshot(snapshot));
+
+    int calls = 0;
+    bool sawArmEnv = false;
+    CreditAuditExecutionRequest request;
+    request.projectId = projectId;
+    request.scopeId = scope;
+    request.traceId = "trace-exec";
+    request.taskType = "class";
+    request.nodeId = "node1";
+    request.validator = "v1";
+    request.inputHash = "input-hash";
+    request.containerCommand = "run-arm";
+    request.delivered = {"claim:a", "claim:b", "claim:c"};
+    request.cited = {"claim:a"};
+    request.suspectItems = {"claim:b", "claim:c"};
+    request.pairwiseTopM = 2;
+    request.repetitions = 1;
+    auto result = taskforge::rt::runCreditAuditInContainers(
+        request,
+        taskforge::rt::CreditAuditContainerExecutorOptions{},
+        [&](const sb::ExecutionParams& params) {
+            ++calls;
+            sawArmEnv = params.envVars.count("ARESTRIX_AUDIT_ARM_JSON") != 0;
+            CHECK(params.policy.isolation == sb::IsolationType::Container);
+            CHECK(params.policy.network == sb::NetworkAccess::EgressLlmOnly);
+            CHECK(!params.policy.allowFallbackToHost);
+            CHECK(params.workingDir.find("audit-workspaces") != std::string::npos);
+            const auto payload = taskforge::jsonutil::tryParse(
+                params.envVars.at("ARESTRIX_AUDIT_ARM_JSON"));
+            CHECK(payload && payload->is_object());
+            const std::string kind = payload->value("kind", std::string());
+            sb::ExecutionResult res;
+            res.exitCode = 0;
+            res.stdoutOutput = (kind == "no_memory" || kind == "pair")
+                ? R"({"ok":true,"tokens":5})"
+                : R"({"ok":false,"tokens":5})";
+            return res;
+        });
+    CHECK(result.ok);
+    CHECK(calls == 6);
+    CHECK(sawArmEnv);
+    CHECK(result.tokens == 30);
+    CHECK(result.arms.size() == 6);
+    CHECK(result.arms[0].value("kind", std::string()) == "baseline");
+    CHECK(result.arms[1].value("kind", std::string()) == "no_memory");
+    const auto audit = memory.runCreditAudit(projectId, taskforge::Json{
+        {"traceId", "trace-exec"},
+        {"taskType", "class"},
+        {"validator", "v1"},
+        {"delivered", request.delivered},
+        {"cited", request.cited},
+        {"arms", result.arms},
+        {"tokens", result.tokens}});
+    CHECK(audit.value("ok", false));
+    CHECK(audit.value("status", std::string()) == "applied");
+    CHECK(audit["decisive"].size() == 2);
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_uses_single_claim_key_and_presence_low_res) {
+    using taskforge::memory::MemoryService;
+    using taskforge::memory::MemoryValidationRecord;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-credit-claim-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "credit-claim-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    auto* store = memory.store(projectId);
+    auto* telemetry = memory.telemetryStore(projectId);
+    CHECK(store != nullptr);
+    CHECK(telemetry != nullptr);
+    const std::string scope = "project:" + projectId;
+    const std::string subject = store->ensureNode(scope, "n-subject", "entity", "Subject");
+    const std::string objectA = store->ensureNode(scope, "n-object-a", "entity", "A");
+    const std::string objectB = store->ensureNode(scope, "n-object-b", "entity", "B");
+    const std::string edgeA = store->recordEdge(
+        scope, subject, objectA, "USES", taskforge::Json(), "", "", 0.8, "active",
+        "claim", "", taskforge::Json::object(), "", "claim:same");
+    const std::string edgeB = store->recordEdge(
+        scope, subject, objectB, "USES", taskforge::Json(), "", "", 0.8, "active",
+        "claim", "", taskforge::Json::object(), "", "claim:same");
+    CHECK(!edgeA.empty());
+    CHECK(!edgeB.empty());
+
+    taskforge::memory::MemoryEpisodeRecord episode;
+    episode.scopeId = scope;
+    episode.runId = "run-claim";
+    episode.nodeId = "node-claim";
+    episode.kind = "task";
+    episode.content = "claim credit";
+    episode.taskType = "class";
+    episode.outcome = "failure";
+    const std::string episodeId = telemetry->recordEpisode(episode);
+    CHECK(!episodeId.empty());
+    CHECK(telemetry->recordHit(scope, "run-claim", "node-claim", edgeA, "fact",
+                                true, true, "failure"));
+    CHECK(telemetry->recordHit(scope, "run-claim", "node-claim", edgeB, "fact",
+                                true, true, "failure"));
+    MemoryValidationRecord validation;
+    validation.scopeId = scope;
+    validation.runId = "run-claim";
+    validation.nodeId = "node-claim";
+    validation.episodeId = episodeId;
+    validation.validatorId = "v1";
+    validation.ok = false;
+    CHECK(!memory.recordValidation(projectId, validation, false).empty());
+    const auto same = telemetry->utilityFor(scope, "claim:same", "class");
+    CHECK(same.value("events", 0LL) == 1);
+    CHECK(std::abs(same.value("f", 0.0) - 1.0) < 1e-9);
+    CHECK(telemetry->utilityFor(scope, "edge:" + edgeA, "class").value("events", -1LL) == 0);
+    CHECK(telemetry->utilityFor(scope, "edge:" + edgeB, "class").value("events", -1LL) == 0);
+
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_presence_low_res_splits_delivered_items) {
+    using taskforge::memory::MemoryService;
+    using taskforge::memory::MemoryValidationRecord;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-credit-presence-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "credit-presence-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    auto* telemetry = memory.telemetryStore(projectId);
+    CHECK(telemetry != nullptr);
+    const std::string scope = "project:" + projectId;
+    std::vector<std::string> lessons;
+    for (int i = 0; i < 4; ++i) {
+        const std::string id = memory.recordLesson(
+            projectId, "class", "t", "regra " + std::to_string(i));
+        CHECK(!id.empty());
+        lessons.push_back(id);
+    }
+    taskforge::memory::MemoryEpisodeRecord episode;
+    episode.scopeId = scope;
+    episode.runId = "run-presence";
+    episode.nodeId = "node-presence";
+    episode.kind = "task";
+    episode.content = "presence";
+    episode.taskType = "class";
+    episode.outcome = "success";
+    const std::string episodeId = telemetry->recordEpisode(episode);
+    CHECK(!episodeId.empty());
+    for (const auto& id : lessons) {
+        CHECK(telemetry->recordHit(scope, "run-presence", "node-presence", id, "lesson",
+                                    true, false, "success"));
+    }
+    MemoryValidationRecord validation;
+    validation.scopeId = scope;
+    validation.runId = "run-presence";
+    validation.nodeId = "node-presence";
+    validation.episodeId = episodeId;
+    validation.validatorId = "v1";
+    validation.ok = true;
+    CHECK(!memory.recordValidation(projectId, validation, false).empty());
+    for (const auto& id : lessons) {
+        const auto utility = telemetry->utilityFor(scope, "lesson:" + id, "class");
+        CHECK(utility.value("events", 0LL) == 1);
+        CHECK(std::abs(utility.value("s", 0.0) - 0.25) < 1e-9);
+        CHECK(std::abs(utility.value("lowRes", 0.0) - 0.25) < 1e-9);
+    }
+    CHECK(telemetry->creditSummary(scope).value("events", 0LL) == 4);
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_applies_validator_weight) {
+    using taskforge::memory::MemoryService;
+    using taskforge::memory::MemoryValidationRecord;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-validator-weight-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "validator-weight-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    for (int i = 0; i < 20; ++i) {
+        const auto audit = memory.recordValidatorAudit(projectId, taskforge::Json{
+            {"validator", "v1"},
+            {"traceId", "trace-" + std::to_string(i)},
+            {"reviewer", "human"},
+            {"verdict", i < 3 ? "rejected" : "accepted"}});
+        CHECK(audit.value("ok", false));
+    }
+    CHECK(std::abs(memory.validatorWeight(projectId, "v1") - 0.85) < 1e-9);
+    const std::string lesson = memory.recordLesson(
+        projectId, "class", "t", "regra com peso");
+    CHECK(!lesson.empty());
+    auto* telemetry = memory.telemetryStore(projectId);
+    CHECK(telemetry != nullptr);
+    const std::string scope = "project:" + projectId;
+    taskforge::memory::MemoryEpisodeRecord episode;
+    episode.scopeId = scope;
+    episode.runId = "run-weight";
+    episode.nodeId = "node-weight";
+    episode.kind = "task";
+    episode.content = "weight";
+    episode.taskType = "class";
+    episode.outcome = "success";
+    const std::string episodeId = telemetry->recordEpisode(episode);
+    CHECK(!episodeId.empty());
+    CHECK(telemetry->recordHit(scope, "run-weight", "node-weight", lesson, "lesson",
+                                true, false, "success"));
+    MemoryValidationRecord validation;
+    validation.scopeId = scope;
+    validation.runId = "run-weight";
+    validation.nodeId = "node-weight";
+    validation.episodeId = episodeId;
+    validation.validatorId = "v1";
+    validation.ok = true;
+    CHECK(!memory.recordValidation(projectId, validation, false).empty());
+    const auto utility = telemetry->utilityFor(scope, "lesson:" + lesson, "class");
+    CHECK(utility.value("events", 0LL) == 1);
+    CHECK(std::abs(utility.value("s", 0.0) - 0.85) < 1e-9);
+    CHECK(std::abs(utility.value("lowRes", 0.0) - 0.85) < 1e-9);
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_audit_full_t4b_scenario) {
+    // F5-T1..F5-T5, F5-T7. Este teste reproduz o caso T4b do MG15 de ponta a
+    // ponta, com contexto suficiente para conferir os numeros do plano:
+    //
+    //   - T1 e T2 aprovados deixam c71, c52 e c04 com historico positivo;
+    //   - T3 e uma falha de infraestrutura e nao pode gerar evento de credito;
+    //   - T4b entrega c52, c71 e c86, cita apenas c71 e e rejeitado;
+    //   - o credito inicial de T4b cai inteiro em c71, porque e o unico citado;
+    //   - a auditoria remove um item por vez e so aprova quando c86 sai;
+    //   - logo c86 e o item decisivo, c71 e inocentado e a falha e transferida.
+    //
+    // Utilidade esperada com prior 1/1: (s+1)/(s+f+2).
+    // Antes: c71=(1+1)/(1+1+2)=0.500, c86=(0+1)/(0+0+2)=0.500,
+    //        c52=c04=(1+1)/(1+1/3+2)=0.600.
+    // Depois: c71=(1+1)/(1+0+2)=0.667, c86=(0+1)/(0+1+2)=0.333.
+    using taskforge::memory::MemoryCreditEvent;
+    using taskforge::memory::MemoryService;
+    using taskforge::memory::MemoryValidationRecord;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-t4b-full-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "t4b-full-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    CHECK(memory.configureCreditAudit(projectId, taskforge::Json::parse(
+        R"({"creditAudit":{"enabled":true,"sampleRate":1.0,"repetitions":1}})")));
+    auto* store = memory.store(projectId);
+    auto* telemetry = memory.telemetryStore(projectId);
+    CHECK(store != nullptr);
+    CHECK(telemetry != nullptr);
+    const std::string scope = "project:" + projectId;
+
+    auto makeClaim = [&](const std::string& claimKey) {
+        const std::string subject = store->ensureNode(scope, "subject", "entity", "Task");
+        const std::string object = store->ensureNode(
+            scope, "object-" + claimKey, "entity", claimKey);
+        CHECK(!subject.empty());
+        CHECK(!object.empty());
+        return store->recordEdge(
+            scope, subject, object, "USES", taskforge::Json(), "", "", 0.8,
+            "active", "claim", "", taskforge::Json::object(), "", claimKey);
+    };
+    const std::string c52 = makeClaim("claim:c52");
+    const std::string c71 = makeClaim("claim:c71");
+    const std::string c86 = makeClaim("claim:c86");
+    const std::string c04 = makeClaim("claim:c04");
+    CHECK(!c52.empty() && !c71.empty() && !c86.empty() && !c04.empty());
+
+    auto seed = [&](const std::string& trace, const std::string& item,
+                    double success, double failure, const std::string& origin) {
+        MemoryCreditEvent event;
+        event.traceId = trace;
+        event.itemKey = item;
+        event.taskType = "class";
+        event.kind = "citation";
+        event.origin = origin;
+        event.deltaSuccess = success;
+        event.deltaFailure = failure;
+        CHECK(telemetry->recordCreditEvents(scope, {event}));
+    };
+    // T1/T2: historico positivo de c71 e um sucesso + um terco de falha em
+    // c52/c04, exatamente os numeros usados pelo plano para o cenario T4b.
+    seed("t1", "claim:c71", 1.0, 0.0, "t1");
+    seed("t2-c52", "claim:c52", 1.0, 1.0 / 3.0, "t2");
+    seed("t2-c04", "claim:c04", 1.0, 1.0 / 3.0, "t2");
+    // T3: falha de infraestrutura nao passa por recordValidation, portanto
+    // nenhum evento de c99 pode existir no livro.
+    CHECK(telemetry->utilityFor(scope, "claim:c99", "class").value("events", -1LL) == 0);
+
+    taskforge::memory::MemoryEpisodeRecord episode;
+    episode.scopeId = scope;
+    episode.runId = "run-t4b";
+    episode.nodeId = "node-t4b";
+    episode.kind = "task";
+    episode.content = "T4b";
+    episode.taskType = "class";
+    episode.outcome = "failure";
+    const std::string episodeId = telemetry->recordEpisode(episode);
+    CHECK(!episodeId.empty());
+    CHECK(telemetry->recordHit(scope, "run-t4b", "node-t4b", c52, "fact",
+                                true, false, "failure"));
+    CHECK(telemetry->recordHit(scope, "run-t4b", "node-t4b", c71, "fact",
+                                true, true, "failure"));
+    CHECK(telemetry->recordHit(scope, "run-t4b", "node-t4b", c86, "fact",
+                                true, false, "failure"));
+    MemoryValidationRecord validation;
+    validation.scopeId = scope;
+    validation.runId = "run-t4b";
+    validation.nodeId = "node-t4b";
+    validation.episodeId = episodeId;
+    validation.validatorId = "v1";
+    validation.ok = false;
+    CHECK(!memory.recordValidation(projectId, validation, false).empty());
+
+    const double before52 = telemetry->utilityFor(scope, "claim:c52", "class")
+        .value("utility", 0.0);
+    const double before71 = telemetry->utilityFor(scope, "claim:c71", "class")
+        .value("utility", 0.0);
+    const double before86 = telemetry->utilityFor(scope, "claim:c86", "class")
+        .value("utility", 0.0);
+    const double before04 = telemetry->utilityFor(scope, "claim:c04", "class")
+        .value("utility", 0.0);
+    CHECK(std::abs(before52 - 0.6) < 1e-9);
+    CHECK(std::abs(before04 - 0.6) < 1e-9);
+    CHECK(std::abs(before71 - 0.5) < 1e-9);
+    CHECK(std::abs(before86 - 0.5) < 1e-9);
+
+    const long long versionBeforeAudit = store->knowledgeVersion();
+    const taskforge::Json request = taskforge::Json::parse(R"({
+        "traceId":"run-t4b",
+        "taskType":"class",
+        "validator":"v1",
+        "weight":1.0,
+        "delivered":["claim:c52","claim:c71","claim:c86"],
+        "cited":["claim:c71"],
+        "repetitions":1,
+        "arms":[
+            {"kind":"baseline","ok":false},
+            {"kind":"no_memory","ok":true},
+            {"kind":"ablate","items":["claim:c52"],"ok":false},
+            {"kind":"ablate","items":["claim:c71"],"ok":false},
+            {"kind":"ablate","items":["claim:c86"],"ok":true}
+        ]
+    })");
+    const auto audit = memory.runCreditAudit(projectId, request);
+    CHECK(audit.value("ok", false));
+    CHECK(audit.value("status", std::string()) == "applied");
+    CHECK(audit["decisive"].size() == 1);
+    CHECK(audit["decisive"][0].get<std::string>() == "claim:c86");
+    CHECK(store->knowledgeVersion() == versionBeforeAudit);
+
+    const double after71 = telemetry->utilityFor(scope, "claim:c71", "class")
+        .value("utility", 0.0);
+    const double after86 = telemetry->utilityFor(scope, "claim:c86", "class")
+        .value("utility", 0.0);
+    const double after52 = telemetry->utilityFor(scope, "claim:c52", "class")
+        .value("utility", 0.0);
+    const double after04 = telemetry->utilityFor(scope, "claim:c04", "class")
+        .value("utility", 0.0);
+    CHECK(std::abs(after71 - 2.0 / 3.0) < 1e-9);
+    CHECK(std::abs(after86 - 1.0 / 3.0) < 1e-9);
+    CHECK(std::abs(after52 - 0.6) < 1e-9);
+    CHECK(std::abs(after04 - 0.6) < 1e-9);
+    const long long eventsAfterFirst = telemetry->creditSummary(scope)
+        .value("events", 0LL);
+
+    // F5-T2: repetir a mesma auditoria nao duplica eventos nem muda a utilidade.
+    const auto again = memory.runCreditAudit(projectId, request);
+    CHECK(again.value("ok", false));
+    CHECK(telemetry->creditSummary(scope).value("events", 0LL) == eventsAfterFirst);
+    CHECK(std::abs(telemetry->utilityFor(scope, "claim:c71", "class")
+        .value("utility", 0.0) - 2.0 / 3.0) < 1e-9);
+
+    // F5-T3: se o braco sem memoria tambem falha, ninguem recebe culpa.
+    const auto noMemoryFails = memory.runCreditAudit(projectId, taskforge::Json{
+        {"traceId", "run-t4b-no-memory"},
+        {"taskType", "class"},
+        {"delivered", request["delivered"]},
+        {"cited", request["cited"]},
+        {"repetitions", 1},
+        {"arms", taskforge::Json::parse(R"([
+            {"kind":"baseline","ok":false},
+            {"kind":"no_memory","ok":false},
+            {"kind":"ablate","items":["claim:c86"],"ok":true}
+        ])")}});
+    CHECK(noMemoryFails.value("status", std::string()) == "no_adjustment");
+    CHECK(telemetry->creditSummary(scope).value("events", 0LL) == eventsAfterFirst);
+
+    // F5-T4: uma inversao em duas repeticoes e instavel, logo inconclusiva.
+    const auto unstable = memory.runCreditAudit(projectId, taskforge::Json{
+        {"traceId", "run-t4b-unstable"},
+        {"taskType", "class"},
+        {"delivered", request["delivered"]},
+        {"cited", request["cited"]},
+        {"repetitions", 2},
+        {"arms", taskforge::Json::parse(R"([
+            {"kind":"baseline","ok":false},
+            {"kind":"no_memory","ok":true},
+            {"kind":"ablate","items":["claim:c86"],"ok":true},
+            {"kind":"ablate","items":["claim:c86"],"ok":false}
+        ])")}});
+    CHECK(unstable.value("status", std::string()) == "inconclusive");
+    CHECK(telemetry->creditSummary(scope).value("events", 0LL) == eventsAfterFirst);
+
+    // F5-T5: falha de infraestrutura em uma reexecucao tambem e inconclusiva.
+    const auto infra = memory.runCreditAudit(projectId, taskforge::Json{
+        {"traceId", "run-t4b-infra"},
+        {"taskType", "class"},
+        {"delivered", request["delivered"]},
+        {"cited", request["cited"]},
+        {"repetitions", 1},
+        {"arms", taskforge::Json::parse(R"([
+            {"kind":"baseline","ok":false},
+            {"kind":"ablate","items":["claim:c86"],"ok":true,"infra":true}
+        ])")}});
+    CHECK(infra.value("status", std::string()) == "inconclusive");
+    CHECK(infra.value("reason", std::string()) == "infra_failure");
+    CHECK(telemetry->creditSummary(scope).value("events", 0LL) == eventsAfterFirst);
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_keeps_task_classes_independent) {
+    using taskforge::memory::MemoryCreditEvent;
+    using taskforge::memory::MemoryService;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-task-class-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "task-class-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    auto* telemetry = memory.telemetryStore(projectId);
+    CHECK(telemetry != nullptr);
+    const std::string scope = "project:" + projectId;
+    auto credit = [&](const std::string& trace, const std::string& taskType,
+                      double success, double failure) {
+        MemoryCreditEvent event;
+        event.traceId = trace;
+        event.itemKey = "claim:multi";
+        event.taskType = taskType;
+        event.kind = "citation";
+        event.origin = trace;
+        event.deltaSuccess = success;
+        event.deltaFailure = failure;
+        CHECK(telemetry->recordCreditEvents(scope, {event}));
+    };
+    credit("night-1", "night", 1.0, 0.0);
+    credit("morning-1", "morning", 0.0, 1.0);
+    const auto night = telemetry->utilityFor(scope, "claim:multi", "night");
+    const auto morning = telemetry->utilityFor(scope, "claim:multi", "morning");
+    CHECK(std::abs(night.value("utility", 0.0) - 2.0 / 3.0) < 1e-9);
+    CHECK(std::abs(morning.value("utility", 0.0) - 1.0 / 3.0) < 1e-9);
+    credit("morning-2", "morning", 0.0, 1.0);
+    CHECK(std::abs(telemetry->utilityFor(scope, "claim:multi", "night")
+        .value("utility", 0.0) - 2.0 / 3.0) < 1e-9);
+    CHECK(std::abs(telemetry->utilityFor(scope, "claim:multi", "morning")
+        .value("utility", 0.0) - 0.25) < 1e-9);
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_legacy_seed_is_idempotent) {
+    using taskforge::memory::MemoryService;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-legacy-seed-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "legacy-seed-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    auto* store = memory.store(projectId);
+    auto* telemetry = memory.telemetryStore(projectId);
+    CHECK(store != nullptr);
+    CHECK(telemetry != nullptr);
+    const std::string scope = "project:" + projectId;
+    const std::string subject = store->ensureNode(scope, "seed-subject", "entity", "S");
+    const std::string object = store->ensureNode(scope, "seed-object", "entity", "O");
+    const std::string edge = store->recordEdge(
+        scope, subject, object, "USES", taskforge::Json(), "", "", 0.8, "active",
+        "claim", "", taskforge::Json::object(), "", "claim:seed");
+    CHECK(!edge.empty());
+    CHECK(store->reinforceFromHits(scope, {edge}, "success"));
+    CHECK(store->reinforceFromHits(scope, {edge}, "success"));
+    CHECK(store->reinforceFromHits(scope, {edge}, "failure"));
+    const auto first = memory.seedLegacyCredit(projectId);
+    CHECK(first.value("ok", false));
+    CHECK(first.value("alreadySeeded", true) == false);
+    CHECK(first.value("events", 0LL) == 1);
+    const auto utility = telemetry->utilityFor(scope, "claim:seed", "*");
+    CHECK(utility.value("events", 0LL) == 1);
+    CHECK(utility.value("s", 0.0) == 2.0);
+    CHECK(utility.value("f", 0.0) == 1.0);
+    const auto second = memory.seedLegacyCredit(projectId);
+    CHECK(second.value("ok", false));
+    CHECK(second.value("alreadySeeded", false));
+    CHECK(second.value("events", -1LL) == 0);
+    CHECK(telemetry->creditSummary(scope).value("events", 0LL) == 1);
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_caps_ten_approvals_per_origin) {
+    using taskforge::memory::MemoryService;
+    using taskforge::memory::MemoryTraceRecord;
+    using taskforge::memory::MemoryValidationRecord;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-origin-cap-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "origin-cap-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    auto* telemetry = memory.telemetryStore(projectId);
+    CHECK(telemetry != nullptr);
+    const std::string scope = "project:" + projectId;
+    const std::string lesson = memory.recordLesson(
+        projectId, "class", "t", "regra limitada por origem");
+    CHECK(!lesson.empty());
+
+    auto approve = [&](const std::string& runId, int index) {
+        const std::string nodeId = "node-" + runId + "-" + std::to_string(index);
+        const std::string traceId = "trace-" + runId + "-" + std::to_string(index);
+        MemoryTraceRecord trace;
+        trace.traceId = traceId;
+        trace.scopeId = scope;
+        trace.runId = runId;
+        trace.nodeId = nodeId;
+        trace.taskType = "class";
+        trace.outcome = "success";
+        CHECK(telemetry->appendTrace(trace, taskforge::Json{{"kind", "test"}}));
+        taskforge::memory::MemoryEpisodeRecord episode;
+        episode.scopeId = scope;
+        episode.runId = runId;
+        episode.nodeId = nodeId;
+        episode.kind = "task";
+        episode.content = "cap";
+        episode.taskType = "class";
+        episode.outcome = "success";
+        const std::string episodeId = telemetry->recordEpisode(episode);
+        CHECK(!episodeId.empty());
+        CHECK(telemetry->recordHit(scope, runId, nodeId, lesson, "lesson",
+                                    true, true, "success"));
+        MemoryValidationRecord validation;
+        validation.scopeId = scope;
+        validation.runId = runId;
+        validation.nodeId = nodeId;
+        validation.episodeId = episodeId;
+        validation.validatorId = "v1";
+        validation.ok = true;
+        CHECK(!memory.recordValidation(projectId, validation, false).empty());
+    };
+    for (int i = 0; i < 10; ++i) approve("run-cap", i);
+    const auto cap = telemetry->utilityFor(scope, "lesson:" + lesson, "class");
+    CHECK(std::abs(cap.value("s", 0.0) - 1.0) < 1e-9);
+    const auto summary = telemetry->creditSummary(scope);
+    CHECK(summary.value("events", 0LL) == 10);
+    CHECK(summary.value("capped", 0LL) == 9);
+    const std::string since = "2000-01-01T00:00:00Z";
+    CHECK(std::abs(telemetry->creditTotalForOrigin(
+        scope, "lesson:" + lesson, "class", "run-cap", since) - 1.0) < 1e-9);
+    approve("run-other", 0);
+    CHECK(std::abs(telemetry->utilityFor(scope, "lesson:" + lesson, "class")
+        .value("s", 0.0) - 2.0) < 1e-9);
+    CHECK(std::abs(telemetry->creditTotalForOrigin(
+        scope, "lesson:" + lesson, "class", "run-other", since) - 1.0) < 1e-9);
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_rekey_old_edge_joins_new_claim) {
+    using taskforge::memory::MemoryCreditEvent;
+    using taskforge::memory::MemoryEdgeRecord;
+    using taskforge::memory::MemoryService;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-rekey-old-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "rekey-old-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    auto* store = memory.store(projectId);
+    auto* telemetry = memory.telemetryStore(projectId);
+    CHECK(store != nullptr);
+    CHECK(telemetry != nullptr);
+    const std::string scope = "project:" + projectId;
+    const std::string subject = store->ensureNode(scope, "old-subject", "entity", "S");
+    const std::string object = store->ensureNode(scope, "old-object", "entity", "O");
+    // Primeiro estado: predicado desconhecido deixa a aresta sem claim_key e
+    // com claimKeyStatus=uncomputable. Esse e o caso das arestas antigas.
+    const std::string oldEdge = store->recordEdge(
+        scope, subject, object, "UNKNOWN_REL", taskforge::Json(), "2026-01-01", "",
+        0.8, "active", "claim", "", taskforge::Json::object(), "");
+    CHECK(!oldEdge.empty());
+    MemoryEdgeRecord before;
+    CHECK(store->getEdge(scope, oldEdge, before));
+    CHECK(before.claimKey.empty());
+    // Backfill posterior: mesma aresta, agora com claim_key explicito.
+    const std::string backfilled = store->recordEdge(
+        scope, subject, object, "UNKNOWN_REL", taskforge::Json(), "2026-01-01", "",
+        0.8, "active", "claim", "", taskforge::Json::object(), "", "claim:joined");
+    CHECK(backfilled == oldEdge);
+    MemoryEdgeRecord after;
+    CHECK(store->getEdge(scope, oldEdge, after));
+    CHECK(after.claimKey == "claim:joined");
+
+    MemoryCreditEvent oldSame;
+    oldSame.traceId = "same-trace";
+    oldSame.itemKey = "edge:" + oldEdge;
+    oldSame.taskType = "class";
+    oldSame.kind = "citation";
+    oldSame.deltaSuccess = 0.5;
+    MemoryCreditEvent newSame;
+    newSame.traceId = "same-trace";
+    newSame.itemKey = "claim:joined";
+    newSame.taskType = "class";
+    newSame.kind = "citation";
+    newSame.deltaSuccess = 0.25;
+    MemoryCreditEvent oldOnly;
+    oldOnly.traceId = "old-only";
+    oldOnly.itemKey = "edge:" + oldEdge;
+    oldOnly.taskType = "class";
+    oldOnly.kind = "citation";
+    oldOnly.deltaFailure = 1.0;
+    CHECK(telemetry->recordCreditEvents(scope, {oldSame, newSame, oldOnly}));
+
+    const auto rekey = memory.rekeyCreditItems(projectId);
+    CHECK(rekey.value("ok", false));
+    CHECK(rekey.value("moved", 0LL) == 2);
+    const auto joined = telemetry->utilityFor(scope, "claim:joined", "class");
+    CHECK(joined.value("events", 0LL) == 2);
+    CHECK(std::abs(joined.value("s", 0.0) - 0.75) < 1e-9);
+    CHECK(std::abs(joined.value("f", 0.0) - 1.0) < 1e-9);
+    CHECK(telemetry->utilityFor(scope, "edge:" + oldEdge, "class")
+        .value("events", -1LL) == 0);
+    const auto summary = telemetry->creditSummary(scope);
+    CHECK(summary.value("events", 0LL) == 2);
+    CHECK(std::abs(summary.value("success", 0.0) - 0.75) < 1e-9);
+    CHECK(std::abs(summary.value("failure", 0.0) - 1.0) < 1e-9);
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_purge_removes_forgotten_item_events) {
+    using taskforge::memory::MemoryCreditEvent;
+    using taskforge::memory::MemoryStore;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-credit-purge-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string scope = "project:credit-purge-test";
+    std::string error;
+    MemoryStore store((root / "telemetry.db").string());
+    CHECK(store.open(error));
+    CHECK(store.ensureScope(scope, "project", "", "credit-purge-test"));
+    MemoryCreditEvent event;
+    event.traceId = "trace-purge";
+    event.itemKey = "claim:purge";
+    event.taskType = "class";
+    event.kind = "citation";
+    event.deltaFailure = 1.0;
+    CHECK(store.recordCreditEvents(scope, {event}));
+    CHECK(store.creditSummary(scope).value("events", 0LL) == 1);
+    CHECK(store.utilityFor(scope, "claim:purge", "class").value("events", 0LL) == 1);
+    CHECK(store.purgeTelemetry(
+        scope, taskforge::Json{{"creditKeys", taskforge::Json::array({"claim:purge"})}}
+                   .dump(),
+        error));
+    CHECK(store.utilityFor(scope, "claim:purge", "class").value("events", -1LL) == 0);
+    CHECK(store.creditSummary(scope).value("events", 0LL) == 0);
+    store.close();
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_validator_gate_bootstrap_and_suspension) {
+    using taskforge::memory::MemoryPlaybookRecord;
+    using taskforge::memory::MemoryService;
+    using taskforge::memory::MemoryValidationRecord;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-validator-gate-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    auto& memory = MemoryService::getInstance();
+
+    auto scenario = [&](const std::string& projectId, int reviews,
+                        int rejections) -> std::string {
+        const fs::path dir = root / projectId;
+        fs::create_directories(dir, ec);
+        memory.closeProject(projectId);
+        CHECK(memory.configure(projectId, true, (dir / "memory.db").string()));
+        CHECK(memory.configureTelemetry(projectId, (dir / "telemetry.db").string()));
+        CHECK(memory.configureCreditAudit(projectId, taskforge::Json::parse(
+            R"({"creditAudit":{"enabled":true,"minValidatorAudits":20,)"
+            R"("maxValidatorDivergence":0.10}})")));
+        for (int i = 0; i < reviews; ++i) {
+            const auto audit = memory.recordValidatorAudit(projectId, taskforge::Json{
+                {"validator", "v1"},
+                {"traceId", "review-" + std::to_string(i)},
+                {"reviewer", "human"},
+                {"verdict", i < rejections ? "rejected" : "accepted"}});
+            CHECK(audit.value("ok", false));
+        }
+        auto* store = memory.store(projectId);
+        auto* telemetry = memory.telemetryStore(projectId);
+        CHECK(store != nullptr);
+        CHECK(telemetry != nullptr);
+        const std::string scope = "project:" + projectId;
+        // Tres execucoes aprovadas, com input_hash distinto, formam as
+        // amostras do portao. O episodio atual e o quarto input.
+        for (int i = 0; i < 3; ++i) {
+            taskforge::memory::MemoryEpisodeRecord episode;
+            episode.scopeId = scope;
+            episode.runId = "run-prior-" + std::to_string(i);
+            episode.nodeId = "node-prior-" + std::to_string(i);
+            episode.kind = "task";
+            episode.content = "prior";
+            episode.taskType = "class";
+            episode.outcome = "success";
+            episode.inputHash = "input-" + std::to_string(i);
+            const std::string episodeId = telemetry->recordEpisode(episode);
+            CHECK(!episodeId.empty());
+            MemoryValidationRecord validation;
+            validation.scopeId = scope;
+            validation.runId = episode.runId;
+            validation.nodeId = episode.nodeId;
+            validation.episodeId = episodeId;
+            validation.validatorId = "v1";
+            validation.validatorVersion = "1";
+            validation.ok = true;
+            CHECK(!telemetry->recordValidation(validation).empty());
+        }
+        taskforge::memory::MemoryEpisodeRecord current;
+        current.scopeId = scope;
+        current.runId = "run-current";
+        current.nodeId = "node-current";
+        current.kind = "task";
+        current.content = "current";
+        current.taskType = "class";
+        current.outcome = "success";
+        current.inputHash = "input-current";
+        const std::string currentId = telemetry->recordEpisode(current);
+        CHECK(!currentId.empty());
+        const std::string playbook = store->recordPlaybook(
+            scope, "class", "playbook de teste", taskforge::Json::array(),
+            taskforge::Json::object(), 0.5, "candidate", currentId);
+        CHECK(!playbook.empty());
+        MemoryValidationRecord validation;
+        validation.scopeId = scope;
+        validation.runId = "run-current";
+        validation.nodeId = "node-current";
+        validation.episodeId = currentId;
+        validation.validatorId = "v1";
+        validation.validatorVersion = "1";
+        validation.ok = true;
+        CHECK(!memory.recordValidation(projectId, validation, false).empty());
+        for (const auto& record : store->listPlaybooks(scope, "class", "", 20)) {
+            if (record.id == playbook) return record.status;
+        }
+        return "";
+    };
+
+    // F5-T23: validador novo (0 revisoes) nao promove.
+    CHECK(scenario("gate-bootstrap", 0, 0) == "candidate");
+    // Divergencia 0,15 > 0,10 suspende a promocao automatica.
+    CHECK(scenario("gate-suspended", 20, 3) == "candidate");
+    // Divergencia 0,05 permite promover com peso 0,95.
+    CHECK(scenario("gate-allowed", 20, 1) == "active");
+    CHECK(std::abs(memory.validatorWeight("gate-allowed", "v1") - 0.95) < 1e-9);
+    memory.closeProject("gate-bootstrap");
+    memory.closeProject("gate-suspended");
+    memory.closeProject("gate-allowed");
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_adjusted_outcomes_ignore_reattributed_rejection) {
+    using taskforge::memory::MemoryCreditAuditRecord;
+    using taskforge::memory::MemoryService;
+    using taskforge::memory::MemoryTraceRecord;
+    using taskforge::memory::MemoryValidationRecord;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-adjusted-outcomes-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "adjusted-outcomes-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    auto* telemetry = memory.telemetryStore(projectId);
+    CHECK(telemetry != nullptr);
+    const std::string scope = "project:" + projectId;
+
+    MemoryTraceRecord trace;
+    trace.traceId = "trace-innocent";
+    trace.scopeId = scope;
+    trace.runId = "run-innocent";
+    trace.nodeId = "node-innocent";
+    trace.taskType = "class";
+    trace.outcome = "failure";
+    CHECK(telemetry->appendTrace(trace, taskforge::Json{{"kind", "test"}}));
+    taskforge::memory::MemoryEpisodeRecord failedEpisode;
+    failedEpisode.scopeId = scope;
+    failedEpisode.runId = "run-innocent";
+    failedEpisode.nodeId = "node-innocent";
+    failedEpisode.kind = "task";
+    failedEpisode.content = "innocent";
+    failedEpisode.taskType = "class";
+    failedEpisode.outcome = "failure";
+    const std::string failedId = telemetry->recordEpisode(failedEpisode);
+    CHECK(!failedId.empty());
+    MemoryValidationRecord failed;
+    failed.scopeId = scope;
+    failed.runId = "run-innocent";
+    failed.nodeId = "node-innocent";
+    failed.episodeId = failedId;
+    failed.validatorId = "v1";
+    failed.ok = false;
+    CHECK(!telemetry->recordValidation(failed).empty());
+    CHECK(telemetry->validationOutcomes(scope, "class", 10).size() == 1);
+    CHECK(telemetry->validationOutcomes(scope, "class", 10)[0] == false);
+
+    MemoryCreditAuditRecord audit;
+    audit.id = "credit-audit:trace-innocent";
+    audit.scopeId = scope;
+    audit.traceId = "trace-innocent";
+    audit.status = "applied";
+    audit.reason = "single_reversal";
+    CHECK(telemetry->saveCreditAudit(audit));
+    CHECK(telemetry->validationOutcomesAdjusted(scope, "class", 10).empty());
+
+    taskforge::memory::MemoryEpisodeRecord okEpisode;
+    okEpisode.scopeId = scope;
+    okEpisode.runId = "run-ok";
+    okEpisode.nodeId = "node-ok";
+    okEpisode.kind = "task";
+    okEpisode.content = "ok";
+    okEpisode.taskType = "class";
+    okEpisode.outcome = "success";
+    const std::string okId = telemetry->recordEpisode(okEpisode);
+    CHECK(!okId.empty());
+    MemoryValidationRecord ok;
+    ok.scopeId = scope;
+    ok.runId = "run-ok";
+    ok.nodeId = "node-ok";
+    ok.episodeId = okId;
+    ok.validatorId = "v1";
+    ok.ok = true;
+    CHECK(!telemetry->recordValidation(ok).empty());
+    const auto adjusted = telemetry->validationOutcomesAdjusted(scope, "class", 10);
+    CHECK(adjusted.size() == 1);
+    CHECK(adjusted[0] == true);
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_credit_suspect_without_audit_keeps_utility) {
+    using taskforge::memory::MemoryService;
+    using taskforge::memory::MemoryValidationRecord;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-suspect-no-audit-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string projectId = "suspect-no-audit-test";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    CHECK(memory.configureTelemetry(projectId, (root / "telemetry.db").string()));
+    CHECK(memory.configureCreditAudit(projectId, taskforge::Json::parse(
+        R"({"creditAudit":{"enabled":true,"sampleRate":0.0,)"
+        R"("minSuspectRejections":99}})")));
+    const std::string lesson = memory.recordLesson(
+        projectId, "class", "t", "item suspeito sem auditoria");
+    CHECK(!lesson.empty());
+    auto* telemetry = memory.telemetryStore(projectId);
+    CHECK(telemetry != nullptr);
+    const std::string scope = "project:" + projectId;
+    taskforge::memory::MemoryEpisodeRecord episode;
+    episode.scopeId = scope;
+    episode.runId = "run-suspect";
+    episode.nodeId = "node-suspect";
+    episode.kind = "task";
+    episode.content = "suspect";
+    episode.taskType = "class";
+    episode.outcome = "failure";
+    const std::string episodeId = telemetry->recordEpisode(episode);
+    CHECK(!episodeId.empty());
+    CHECK(telemetry->recordHit(scope, "run-suspect", "node-suspect", lesson, "lesson",
+                                true, false, "failure"));
+    MemoryValidationRecord validation;
+    validation.scopeId = scope;
+    validation.runId = "run-suspect";
+    validation.nodeId = "node-suspect";
+    validation.episodeId = episodeId;
+    validation.validatorId = "v1";
+    validation.ok = false;
+    CHECK(!memory.recordValidation(projectId, validation, false).empty());
+    const auto before = telemetry->utilityFor(scope, "lesson:" + lesson, "class");
+    CHECK(std::abs(before.value("utility", 0.0) - 1.0 / 3.0) < 1e-9);
+    const auto audit = memory.auditCredit(projectId);
+    CHECK(audit.value("ok", false));
+    CHECK(audit.value("selected", -1LL) == 0);
+    CHECK(audit.value("sampledOut", 0LL) == 1);
+    CHECK(telemetry->getCreditAudit(scope, "run-suspect").empty());
+    const auto after = telemetry->utilityFor(scope, "lesson:" + lesson, "class");
+    CHECK(std::abs(after.value("utility", 0.0) - before.value("utility", 0.0)) < 1e-9);
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_utility_config_parses_ledger_source) {
+    using taskforge::memory::MemoryService;
+    auto& memory = MemoryService::getInstance();
+    const std::string projectId = "utility-config-test";
+    const auto raw = taskforge::Json::parse(
+        R"({"utility":{"source":"ledger","prior":{"a":2,"b":3},)"
+        R"("maxCreditPerOrigin":1.5,"originWindowDays":14}})");
+    CHECK(memory.configureUtility(projectId, raw));
+    const auto config = memory.utilityConfig(projectId);
+    CHECK(config.source == "ledger");
+    CHECK(config.priorA == 2.0);
+    CHECK(config.priorB == 3.0);
+    CHECK(config.maxCreditPerOrigin == 1.5);
+    CHECK(config.originWindowDays == 14);
+    memory.closeProject(projectId);
+}
+
+TEST(memory_credit_events_are_idempotent_and_aggregate) {
+    using taskforge::memory::MemoryCreditEvent;
+    using taskforge::memory::MemoryStore;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-credit-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string scope = "project:credit-test";
+    std::string error;
+    MemoryStore store((root / "telemetry.db").string());
+    CHECK(store.open(error));
+    CHECK(store.ensureScope(scope, "project", "", "credit-test"));
+    std::vector<MemoryCreditEvent> events;
+    MemoryCreditEvent first;
+    first.traceId = "trace-1";
+    first.itemKey = "claim:c1";
+    first.taskType = "t";
+    first.kind = "citation";
+    first.origin = "origin-1";
+    first.deltaSuccess = 0.5;
+    MemoryCreditEvent second = first;
+    second.traceId = "trace-2";
+    second.deltaSuccess = 0.25;
+    events.push_back(first);
+    events.push_back(second);
+    CHECK(store.recordCreditEvents(scope, events));
+    CHECK(std::abs(store.creditTotalForOrigin(scope, "claim:c1", "t",
+                                              "origin-1", "") - 0.75) < 1e-9);
+    const auto summary = store.creditSummary(scope);
+    CHECK(summary.value("events", 0LL) == 2);
+    CHECK(summary.value("items", 0LL) == 1);
+    const auto utility = store.utilityFor(scope, "claim:c1", "t");
+    CHECK(utility.value("source", std::string()) == "ledger");
+    CHECK(utility.value("s", 0.0) == 0.75);
+    CHECK(std::abs(utility.value("utility", 0.0) - (1.75 / 2.75)) < 1e-9);
+    const std::string usageBefore = store.getMeta("usage_version");
+    CHECK(store.recordCreditEvents(scope, events));
+    CHECK(store.creditSummary(scope).value("events", 0LL) == 2);
+    CHECK(store.getMeta("usage_version") == usageBefore);
+    CHECK(store.rebuildItemUtility(scope));
+    const auto rebuilt = store.creditSummary(scope);
+    CHECK(rebuilt.value("events", 0LL) == summary.value("events", 0LL));
+    CHECK(rebuilt.value("items", 0LL) == summary.value("items", 0LL));
+    CHECK(std::abs(rebuilt.value("success", 0.0) - summary.value("success", 0.0)) < 1e-9);
+    CHECK(std::abs(store.utilityFor(scope, "claim:c1", "t").value("utility", 0.0) -
+                   utility.value("utility", 0.0)) < 1e-9);
     store.close();
     fs::remove_all(root, ec);
 }
@@ -4743,8 +6756,119 @@ TEST(memory_brief_exposes_stable_block_and_removal_snapshot) {
     const std::string stable = memory.buildStablePrefix(projectId, {"code"}, "code", 800, &second);
     CHECK(stable == info.stableBlock);
     CHECK(second.prefixIdentity == info.prefixIdentity);
+    {
+        taskforge::memory::MemoryStore other((root / "memory.db").string());
+        std::string otherError;
+        CHECK(other.open(otherError));
+        CHECK(other.setWorking("project:" + projectId, "pipeline", "volatile",
+                               taskforge::Json{{"score", 99}}));
+        other.close();
+    }
+    MemoryBriefInfo afterVolatile;
+    const std::string stableAfterVolatile =
+        memory.buildStablePrefix(projectId, {"code"}, "code", 800, &afterVolatile);
+    CHECK(stableAfterVolatile == info.stableBlock);
+    CHECK(afterVolatile.prefixIdentity == info.prefixIdentity);
+    const auto configured = memory.configurePrefixEpochs(
+        projectId, taskforge::Json{{"enabled", true}, {"cacheTtlSeconds", 0},
+                                   {"maxPending", 2}, {"minIntervalSeconds", 0}});
+    CHECK(configured.value("enabled", false));
+    CHECK(memory.prefixEpochConfig(projectId).maxPending == 2);
+    const auto beforeEpochs = memory.prefixEpochs(projectId, "default", 10).size();
+    CHECK(memory.maybePublishPrefixEpoch(projectId, "default", "skill", "template", 2, false));
+    CHECK(memory.prefixEpochs(projectId, "default", 10).size() == beforeEpochs + 1);
     memory.closeProject(projectId);
     fs::remove_all(root, ec);
+}
+
+TEST(memory_prefix_epoch_identity_and_stable_order) {
+    using taskforge::memory::MemoryBriefInfo;
+    using taskforge::memory::MemoryService;
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-prefix-identity-test";
+    const std::string projectId = "prefix-identity-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, (root / "memory.db").string()));
+    memory.configurePrefixEpochs(projectId, taskforge::Json{{"enabled", true}});
+    CHECK(!memory.recordLesson(projectId, "code", "t", "regra beta").empty());
+    CHECK(!memory.recordLesson(projectId, "code", "t", "regra alfa").empty());
+    MemoryBriefInfo forward;
+    const std::string stable =
+        memory.buildStablePrefix(projectId, {"code"}, "code", 800, &forward);
+    CHECK(!stable.empty());
+    CHECK(std::is_sorted(forward.stableIds.begin(), forward.stableIds.end()));
+    CHECK(stable.find("regra alfa") != std::string::npos);
+    CHECK(stable.find("regra beta") != std::string::npos);
+    MemoryBriefInfo rebuilt;
+    CHECK(memory.buildStablePrefix(projectId, {"code"}, "code", 800, &rebuilt) == stable);
+    CHECK(rebuilt.prefixIdentity == forward.prefixIdentity);
+
+    const auto firstPublish = memory.publishPrefixEpoch(projectId, "code|code", "skill-a", "template");
+    CHECK(firstPublish.value("created", false));
+    const long long epoch = firstPublish.value("epoch", 0LL);
+    CHECK(epoch > 0);
+    const std::string firstIdentity = firstPublish.value("prefixIdentity", std::string());
+    const auto sameContent = memory.publishPrefixEpoch(projectId, "code|code", "skill-b", "template");
+    CHECK(!sameContent.value("created", true));
+    CHECK(sameContent.value("epoch", 0LL) == epoch);
+    CHECK(sameContent.value("prefixIdentity", std::string()) != firstIdentity);
+
+    CHECK(!memory.recordLesson(projectId, "code", "t", "regra gama").empty());
+    const auto epochsBefore = memory.prefixEpochs(projectId, "code|code", 10);
+    CHECK(epochsBefore.size() == 1);
+    CHECK(epochsBefore[0].value("epoch", 0LL) == epoch);
+    MemoryBriefInfo waiting;
+    const std::string stableBeforePublish =
+        memory.buildStablePrefix(projectId, {"code"}, "code", 800, &waiting);
+    CHECK(stableBeforePublish.find("regra gama") == std::string::npos);
+    CHECK(waiting.prefixEpoch == epoch);
+    MemoryBriefInfo waitingBrief;
+    const std::string volatileBrief = memory.buildBrief(
+        projectId, "pipeline", {"code"}, {}, 800, true, false, &waitingBrief, "code");
+    CHECK(waitingBrief.stableBlock.find("regra gama") == std::string::npos);
+    CHECK(volatileBrief.find("regra gama") != std::string::npos);
+    const auto nextPublish = memory.publishPrefixEpoch(projectId, "code|code", "skill-b", "template");
+    CHECK(nextPublish.value("created", false));
+    CHECK(nextPublish.value("epoch", 0LL) == epoch + 1);
+    MemoryBriefInfo afterPublish;
+    const std::string stableAfterPublish =
+        memory.buildStablePrefix(projectId, {"code"}, "code", 800, &afterPublish);
+    CHECK(stableAfterPublish.find("regra gama") != std::string::npos);
+    CHECK(afterPublish.prefixEpoch == epoch + 1);
+    MemoryBriefInfo afterBrief;
+    memory.buildBrief(projectId, "pipeline", {"code"}, {}, 800, true, false,
+                      &afterBrief, "code");
+    CHECK(afterBrief.stableBlock.find("regra gama") != std::string::npos);
+    const auto epochsAfter = memory.prefixEpochs(projectId, "code|code", 10);
+    CHECK(epochsAfter.size() == 2);
+    bool hasGamma = false;
+    for (const auto& id : epochsAfter[0]["itemIds"]) {
+        const std::string lessonId = id.is_string() ? id.get<std::string>() : std::string();
+        if (lessonId.empty()) continue;
+        for (const auto& lesson : memory.getLessons(projectId, "code")) {
+            if (lesson.id == lessonId && lesson.lessonRule == "regra gama") hasGamma = true;
+        }
+    }
+    CHECK(hasGamma);
+    memory.closeProject(projectId);
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_removal_redaction_covers_facets_paths_and_history) {
+    std::string text =
+        "brief [MEMO:lesson-1]\nsearch [MEMO:psg:abc]\npath [MEMO:path:xyz]\n"
+        "facet [MEMO:facet-1]\nunrelated [MEMO:lesson-2]";
+    taskforge::rt::redactMemoryMarkers(
+        text, {"lesson-1", "psg:abc", "path:xyz", "facet-1"});
+    CHECK(text.find("[MEMO:lesson-1]") == std::string::npos);
+    CHECK(text.find("psg:abc") == std::string::npos);
+    CHECK(text.find("path:xyz") == std::string::npos);
+    CHECK(text.find("facet-1") == std::string::npos);
+    CHECK(text.find("[item removido da memoria]") != std::string::npos);
+    CHECK(text.find("[MEMO:lesson-2]") != std::string::npos);
 }
 
 TEST(memory_recompile_playbook_uses_surviving_lessons) {
@@ -4850,11 +6974,13 @@ TEST(memory_job_lease_expires_and_can_be_reclaimed) {
     CHECK(a.ensureScope(scope, "project", "", "job-lease-test"));
     const std::string job = a.enqueueJob(scope, "purge_telemetry", taskforge::Json::object());
     CHECK(!job.empty());
-    const auto first = a.claimJobs(scope, 1, "worker-a", 1);
+    // Lease de 5s para nao flakar em runners lentos: o segundo worker precisa
+    // enxergar o job ainda ocupado antes de esperar a expiracao.
+    const auto first = a.claimJobs(scope, 1, "worker-a", 5);
     CHECK(first.size() == 1);
-    const auto busy = b.claimJobs(scope, 1, "worker-b", 1);
+    const auto busy = b.claimJobs(scope, 1, "worker-b", 5);
     CHECK(busy.empty());
-    std::this_thread::sleep_for(std::chrono::milliseconds(2200));
+    std::this_thread::sleep_for(std::chrono::milliseconds(5200));
     const auto reclaimed = b.claimJobs(scope, 1, "worker-b", 1);
     CHECK(reclaimed.size() == 1);
     CHECK(reclaimed[0].id == job);
@@ -4929,6 +7055,86 @@ TEST(memory_forget_keeps_claim_with_surviving_source_version) {
     CHECK(record.status == "rejected");
 
     store.close();
+    fs::remove_all(root, ec);
+}
+
+TEST(memory_lineage_covers_agent_episode_and_playbook_inputs) {
+    using taskforge::memory::MemoryStore;
+    namespace fs = std::filesystem;
+
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-lineage-complete-test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string scope = "project:lineage-complete-test";
+    std::string error;
+    MemoryStore store((root / "memory.db").string());
+    CHECK(store.open(error));
+    CHECK(store.ensureScope(scope, "project", "", "lineage-complete-test"));
+
+    const std::string episode = store.recordEpisode(
+        scope, "run-lineage", "node-lineage", "agent_success", "task", "episodio");
+    CHECK(!episode.empty());
+
+    const std::string proposalFromEpisode = store.recordProposal(
+        scope, "fact", taskforge::Json{{"subject", "Alpha"}, {"predicate", "USES"},
+                                       {"object", "Beta"}},
+        episode, taskforge::Json::array(), 0.7);
+    CHECK(!proposalFromEpisode.empty());
+
+    const std::string proposalFromAgent = store.recordProposal(
+        scope, "lesson",
+        taskforge::Json{{"domain", "svg"}, {"triggerError", "sombra"},
+                        {"lessonRule", "remover sombra"}},
+        "", taskforge::Json::array({taskforge::Json{{"kind", "agent"}, {"node", "agent-1"}}}),
+        0.6);
+    CHECK(!proposalFromAgent.empty());
+
+    const std::string playbook = store.recordPlaybook(
+        scope, "svg", "Playbook de SVG",
+        taskforge::Json::array({taskforge::Json{{"tool", "read"}}}),
+        taskforge::Json::object(), 0.8, "candidate", "episode",
+        taskforge::Json::array({taskforge::Json{{"kind", "episode"},
+                                                {"episodeId", episode},
+                                                {"outcome", "success"}}}),
+        1, 0);
+    CHECK(!playbook.empty());
+
+    const std::string promotedLesson = store.recordLesson(
+        scope, "svg", "sombra", "remover sombra", episode, "promotion");
+    CHECK(!promotedLesson.empty());
+    const std::string agentLesson = store.recordLesson(
+        scope, "svg", "contraste", "garantir contraste", "seed", "agent");
+    CHECK(!agentLesson.empty());
+
+    const auto lineage = store.lineageSummary(scope);
+    CHECK(lineage.value("links", 0LL) >= 5);
+    CHECK(lineage.value("orphanEdges", 0LL) == 0);
+    CHECK(lineage.value("orphanProposals", 0LL) == 0);
+    CHECK(lineage.value("orphanPlaybooks", 0LL) == 0);
+    CHECK(lineage.value("orphanFacets", 0LL) == 0);
+
+    // Bancos antigos podem ter os objetos sem as linhas de linhagem. O
+    // backfill precisa reconstruir as mesmas ligacoes a partir das colunas
+    // de origem e do evidence_json.
+    store.close();
+    sqlite3* raw = nullptr;
+    CHECK(sqlite3_open((root / "memory.db").string().c_str(), &raw) == SQLITE_OK);
+    CHECK(sqlite3_exec(raw, "DELETE FROM memory_lineage", nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_close(raw);
+
+    MemoryStore reopened((root / "memory.db").string());
+    CHECK(reopened.open(error));
+    const auto beforeBackfill = reopened.lineageSummary(scope);
+    CHECK(beforeBackfill.value("links", 0LL) == 0);
+    CHECK(beforeBackfill.value("orphanEdges", 0LL) > 0);
+    taskforge::Json report;
+    CHECK(reopened.backfillLineage(scope, &report) >= 5);
+    const auto afterBackfill = reopened.lineageSummary(scope);
+    CHECK(afterBackfill.value("orphanEdges", 0LL) == 0);
+    CHECK(afterBackfill.value("orphanProposals", 0LL) == 0);
+    CHECK(afterBackfill.value("orphanPlaybooks", 0LL) == 0);
+    reopened.close();
     fs::remove_all(root, ec);
 }
 
@@ -5640,6 +7846,36 @@ TEST(memory_traversal_beam_finds_path_and_respects_budget_and_access) {
     fs::remove_all(root, ec);
 }
 
+TEST(memory_anchors_resolve_natural_language_query) {
+    using taskforge::memory::MemoryAnchors;
+    using taskforge::memory::MemoryStore;
+    namespace fs = std::filesystem;
+
+    const fs::path root = fs::temp_directory_path() / "arestrix-memory-anchors-query";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string scope = "project:anchors-query";
+    std::string error;
+    MemoryStore store((root / "memory.db").string());
+    CHECK(store.open(error));
+    CHECK(store.ensureScope(scope, "project", "", "anchors-query"));
+    const std::string start = store.resolveNode(scope, "Guia", "entity");
+    const std::string next = store.resolveNode(scope, "Passo 1", "entity");
+    const std::string edge = store.recordEdge(
+        scope, start, next, "DERIVA_DE", taskforge::Json::object(),
+        "2026-01-01", "", 0.9, "active", "claim", "anchors",
+        taskforge::Json{{"claim", true}, {"lens", "origem"}});
+    CHECK(!edge.empty());
+
+    const auto anchors = MemoryAnchors::resolve(
+        store, scope, "Guia de contraste: rastrear a origem da regra", 5);
+    CHECK(!anchors.empty());
+    CHECK(anchors[0].id == start);
+    store.close();
+    fs::remove_all(root, ec);
+}
+
 TEST(memory_paths_exploration_fraction_and_thompson_bounds) {
     using taskforge::memory::MemoryPaths;
     size_t explored = 0;
@@ -5698,6 +7934,14 @@ TEST(model_router_decides_by_confidence_privacy_and_shadow) {
     decision = ModelRouter::decide(good, shadow, &current);
     CHECK(decision.shadow);
     CHECK(decision.shadowTier == "local_large");
+    CHECK(decision.provider == "openai");
+    CHECK(decision.model == "gpt-current");
+
+    RoutingStats cold;
+    decision = ModelRouter::decide(cold, shadow, &current);
+    CHECK(decision.shadow);
+    CHECK(decision.tier == "current");
+    CHECK(decision.shadowTier == "frontier");
     CHECK(decision.provider == "openai");
     CHECK(decision.model == "gpt-current");
 
@@ -5816,6 +8060,43 @@ TEST(memory_claim_agent_config_routes_to_registered_studio_agent) {
         taskforge::assistant::studioClaimIntelligence()(request);
     CHECK(!missing.ok);
     CHECK(missing.error.find("nao registrado") != std::string::npos);
+}
+
+TEST(memory_claim_agents_from_graph_are_listed) {
+    using taskforge::Json;
+    const Json graph = Json::parse(R"JSON({
+      "version": "1.0.0",
+      "metadata": {
+        "graphName": "ClaimUi",
+        "projectId": "claim-ui",
+        "globalDefaults": {}
+      },
+      "nodes": [
+        {
+          "id": "claims",
+          "label": "Agente de Claims",
+          "type": "agent",
+          "position": {"x": 0, "y": 0},
+          "inputs": [],
+          "outputs": [],
+          "agentSettings": {
+            "model": {"provider": "local", "model": "local-claims"},
+            "memory": {"enabled": false}
+          }
+        }
+      ],
+      "edges": []
+    })JSON");
+    taskforge::assistant::registerStudioClaimAgentsFromGraph(
+        graph, "pipelines/main.json");
+    const Json agents = taskforge::assistant::studioClaimAgentsJson();
+    CHECK(agents.size() == 1);
+    CHECK(agents[0].value("id", std::string()) == "claims");
+    CHECK(agents[0].value("label", std::string()) == "Agente de Claims");
+    CHECK(agents[0].value("graph", std::string()) == "pipelines/main.json");
+    CHECK(agents[0].value("node", std::string()) == "claims");
+    taskforge::assistant::clearStudioClaimAgents();
+    CHECK(taskforge::assistant::studioClaimAgentsJson().size() == 0);
 }
 
 TEST(memory_claim_extractor_precision_on_annotated_fifty_passages) {
@@ -6407,6 +8688,37 @@ TEST(memory_workspace_promotion_and_isolation) {
     fs::remove_all(dir, ec);
 }
 
+TEST(memory_institution_status_reads_workspace_parent) {
+    using taskforge::memory::MemoryService;
+    const fs::path dir = makeTempDir("memory-institution-status");
+    const fs::path projectDb = dir / "projeto" / ".arestrix" / "memory" / "memory.db";
+    const fs::path workspaceDb = dir / "projeto" / ".workspace" / "memory" / "memory.db";
+    const std::string projectId = "institution-project";
+    const std::string workspaceId = "institution-workspace";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, projectDb.string()));
+    CHECK(memory.configureWorkspace(workspaceId, workspaceDb.string(),
+                                    "institution:acme", "acme"));
+    CHECK(memory.configureProjectWorkspace(projectId, workspaceId,
+                                           workspaceDb.string()));
+    auto* store = memory.workspaceStore(workspaceId);
+    CHECK(store != nullptr);
+    CHECK(!store->recordLesson("institution:acme", "compartilhado", "manual",
+                               "REGRA-INSTITUCIONAL", "seed").empty());
+
+    const auto status = memory.institutionStatus(projectId);
+    CHECK(status.value("configured", false));
+    CHECK(status.value("institutionId", std::string()) == "acme");
+    CHECK(status.value("scope", std::string()) == "institution:acme");
+    CHECK(status.value("lessons", 0LL) >= 1);
+
+    memory.closeProject(projectId);
+    memory.closeWorkspace(workspaceId);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 TEST(memory_institution_auth_policy_and_isolation) {
     using taskforge::memory::MemoryInstitutionService;
     using taskforge::memory::MemoryRole;
@@ -6715,7 +9027,7 @@ TEST(memory_v4_fixture_doctor_reports_planted_violations) {
     CHECK(find("unknown_predicate_fraction").value("violations", 0LL) >= 1);
     CHECK(find("closure_reasons")["details"].value("closures", 0LL) >= 2);
     CHECK(find("unresolved_derived_inputs").value("violations", 0LL) >= 1);
-    CHECK(knowledge.getMeta("schema_version") == "8");
+    CHECK(knowledge.getMeta("schema_version") == "9");
     CHECK(knowledge.purgeCoverageMissing().empty());
     {
         sqlite3* raw = nullptr;
@@ -9074,7 +11386,55 @@ TEST(native_calls_are_orders_of_magnitude_faster_than_mcp_over_a_process) {
     fs::remove_all(root);
 }
 
-TEST(open_screen_lists_folders_projects_packages_and_graphs) {
+TEST(project_archive_exports_project_folder_as_zip) {
+    namespace prj = taskforge::project;
+    auto root = makeTempDir("project-zip-source");
+    auto target = makeTempDir("project-zip-target");
+    fs::create_directories(root / "pipelines");
+    fs::create_directories(root / ".arestrix");
+    fs::create_directories(root / ".git");
+    { std::ofstream(root / "arestrix.project.json") << "{\"name\":\"Meu Projeto\"}"; }
+    { std::ofstream(root / "pipelines" / "main.json") << "{\"nodes\":[]}"; }
+    { std::ofstream(root / ".arestrix" / "secret.txt") << "runtime"; }
+    { std::ofstream(root / ".git" / "config") << "git"; }
+    { std::ofstream(root / ".env") << "TOKEN=nao-exportar"; }
+    { std::ofstream(root / "backup.arestrix.zip") << "zip antigo"; }
+
+    fs::path out;
+    std::string error;
+    CHECK(prj::ProjectArchive::exportProjectZip(root, target, "Meu Projeto", out, error));
+    CHECK(error.empty());
+    CHECK(fs::exists(out));
+    CHECK(out.filename().string() == "Meu Projeto.arestrix.zip");
+
+    std::ifstream in(out, std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    CHECK(bytes.compare(0, 4, "PK\x03\x04") == 0);
+    CHECK(bytes.find("Meu Projeto/arestrix.project.json") != std::string::npos);
+    CHECK(bytes.find("Meu Projeto/pipelines/main.json") != std::string::npos);
+    CHECK(bytes.find(".arestrix/secret.txt") == std::string::npos);
+    CHECK(bytes.find(".git/config") == std::string::npos);
+    CHECK(bytes.find(".env") == std::string::npos);
+    CHECK(bytes.find("backup.arestrix.zip") == std::string::npos);
+
+    fs::path out2;
+    CHECK(prj::ProjectArchive::exportProjectZip(root, target, "Meu Projeto", out2, error));
+    CHECK(out2 != out);
+    CHECK(out2.filename().string() == "Meu Projeto (2).arestrix.zip");
+
+    fs::create_directories(root / "sem-manifesto");
+    fs::path invalidOut;
+    std::string invalidError;
+    CHECK(!prj::ProjectArchive::exportProjectZip(
+        root / "sem-manifesto", target, "Sem Manifesto", invalidOut, invalidError));
+    CHECK(!invalidError.empty());
+
+    fs::remove_all(root);
+    fs::remove_all(target);
+}
+
+TEST(open_screen_lists_folders_projects_and_graphs) {
     namespace prj = taskforge::project;
     auto root = makeTempDir("open-list");
     fs::create_directories(root / "zeta-pasta");
@@ -9082,9 +11442,9 @@ TEST(open_screen_lists_folders_projects_packages_and_graphs) {
     { std::ofstream(root / "Alfa-projeto" / "arestrix.project.json") << "{}"; }
     fs::create_directories(root / prj::pathFromUtf8("Programação"));
     fs::create_directories(root / ".oculta");
-    { std::ofstream(root / "pacote.arestrix") << "x"; }
     { std::ofstream(root / "grafo.json") << "{}"; }
     { std::ofstream(root / "arestrix.project.json") << "{}"; }
+    { std::ofstream(root / "legacy.arestrix") << "x"; }
     { std::ofstream(root / "notas.txt") << "x"; }
 
     auto listing = prj::listOpenableEntries(root);
@@ -9103,8 +11463,8 @@ TEST(open_screen_lists_folders_projects_packages_and_graphs) {
         if (e.value("name", std::string()) == "Programação") accentedPath = e.value("path", std::string());
     }
     CHECK((names == std::vector<std::string>{"Alfa-projeto", "Programação", "zeta-pasta",
-                                             "arestrix.project.json", "grafo.json", "pacote.arestrix"}));
-    CHECK((kinds == std::vector<std::string>{"project", "folder", "folder", "manifest", "json", "package"}));
+                                             "arestrix.project.json", "grafo.json"}));
+    CHECK((kinds == std::vector<std::string>{"project", "folder", "folder", "manifest", "json"}));
     CHECK(prj::isProjectDirectory(root / "Alfa-projeto"));
     CHECK(!prj::isProjectDirectory(root / "zeta-pasta"));
 
@@ -9179,7 +11539,9 @@ struct FakeAssistantHost : taskforge::assistant::AssistantHost {
         return json{{"project", json{{"projectId", "p1"}, {"lessons", 3},
                                      {"proposals", json::array({json{{"id", "prop-1"}, {"kind", "lesson"}}})},
                                      {"embedding", json{{"state", "ready"}}}}},
-                    {"workspace", json{{"configured", true}, {"lessons", 2}}}};
+                    {"workspace", json{{"configured", true}, {"lessons", 2}}},
+                    {"institution", json{{"configured", true}, {"institutionId", "acme"},
+                                         {"lessons", 5}}}};
     }
     json memorySearch(const std::string& query, int limit, const std::string& mode,
                       const std::string&, std::string&) override {
@@ -9406,6 +11768,15 @@ TEST(assistant_memory_tools_inspect_and_review) {
     CHECK(levels.value("level", std::string()) == "all");
     CHECK(levels["project"].value("lessons", 0LL) == 3);
     CHECK(levels["workspace"].value("configured", false));
+    CHECK(levels["institution"].value("configured", false));
+    CHECK(levels["institution"].value("institutionId", std::string()) == "acme");
+
+    auto institution = as::executeAssistantTool(
+        doc, host, RuntimeLang::Pt, "memory_inspect", json{{"level", "institution"}});
+    CHECK(!institution.result.isError);
+    auto institutionJson = taskforge::jsonutil::parse(institution.result.content);
+    CHECK(institutionJson.value("level", std::string()) == "institution");
+    CHECK(institutionJson["institution"].value("lessons", 0LL) == 5);
 
     auto vertex = as::executeAssistantTool(doc, host, RuntimeLang::Pt, "memory_inspect",
                                            json{{"level", "vertex"}, {"node_id", "agent-1"}});
@@ -10348,6 +12719,40 @@ TEST(git_sync_service_and_project_manifest_config) {
         CHECK(!uEmail.empty());
     }
 
+    // 4.1 A conta remota e sempre um login: nome de exibicao e e-mail sao rejeitados
+    CHECK(GitSyncService::normalizeAccountLogin("frankalcantara") == "frankalcantara");
+    CHECK(GitSyncService::normalizeAccountLogin("  frankalcantara  ") == "frankalcantara");
+    CHECK(GitSyncService::normalizeAccountLogin("frank-alcantara_2").empty() == false);
+    CHECK(GitSyncService::normalizeAccountLogin("Frank Coelho de Alcantara").empty());
+    CHECK(GitSyncService::normalizeAccountLogin("usuario@example.com").empty());
+    CHECK(GitSyncService::normalizeAccountLogin("Frank/alcantara").empty());
+    CHECK(GitSyncService::normalizeAccountLogin("").empty());
+
+    // 4.2 O status expoe o login detectado, nunca o user.name com espacos
+    auto stIdentity = GitSyncService::getStatus("");
+    CHECK(stIdentity.accountUsername.find(' ') == std::string::npos);
+    if (!stIdentity.accountUsername.empty() && hasId) {
+        CHECK(stIdentity.accountUsername != stIdentity.userName);
+    }
+
+    // 4.3 A URL remota e montada com o login validado (provedor sem gh CLI)
+    std::string remoteUrl, resolvedUser, createErr;
+    bool composed = GitSyncService::createRemoteRepo("gitea", "Projeto Git Teste", true,
+                                                     "frankalcantara", "https://git.empresa.com.br",
+                                                     remoteUrl, resolvedUser, createErr);
+    CHECK(composed);
+    CHECK(resolvedUser == "frankalcantara");
+    CHECK(remoteUrl == "https://git.empresa.com.br/frankalcantara/Projeto-Git-Teste.git");
+
+    // Nome completo nao pode virar dono da URL: sem conta detectavel, o servico recusa.
+    if (GitSyncService::detectAccountUsername("gitea").empty()) {
+        bool rejected = GitSyncService::createRemoteRepo("gitea", "projeto", true,
+                                                         "Frank Coelho de Alcantara", "https://git.empresa.com.br",
+                                                         remoteUrl, resolvedUser, createErr);
+        CHECK(!rejected);
+        CHECK(createErr.find("username") != std::string::npos);
+    }
+
     // 5. Teste de commitLocal em repositorio temporario
     std::filesystem::path tempDir = std::filesystem::temp_directory_path() / ("arx_test_git_commit_" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(tempDir);
@@ -10643,6 +13048,75 @@ TEST(runner_security_cryptographic_signature_fail_closed) {
     bool unsignedValid = RunnerSecurity::verifyPackage(unsignedManifest, testSigningSecret, true, vErr);
     CHECK(unsignedValid == false);
     CHECK(vErr.find("fail-closed") != std::string::npos);
+
+    fs::remove_all(tempRoot);
+}
+
+TEST(runner_security_ed25519_signature) {
+    using namespace taskforge::project;
+
+    // Vetor RFC 8032 (Ed25519): seed e chave publica conhecidas.
+    const std::string seed = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+    const std::string expectedPublic = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+    std::string keyError;
+    CHECK(RunnerSecurity::ed25519PublicKey(seed, keyError) == expectedPublic);
+    CHECK(keyError.empty());
+
+    std::string generatedSeed = RunnerSecurity::generateEd25519Seed(keyError);
+    CHECK(generatedSeed.size() == 64);
+    CHECK(!RunnerSecurity::ed25519PublicKey(generatedSeed, keyError).empty());
+
+    auto tempRoot = makeTempDir("runner-ed25519-test");
+    auto manifestPath = tempRoot / "runner_manifest.json";
+    {
+        std::ofstream out(manifestPath);
+        out << "{\n  \"name\": \"Ed25519Pipeline\",\n  \"version\": \"1.0.0\"\n}\n";
+    }
+
+    auto sigRes = RunnerSecurity::signPackage(
+        manifestPath,
+        seed,
+        "ed25519",
+        "Arestrix Enterprise Security",
+        "corp-ed25519-key-1",
+        true
+    );
+    CHECK(sigRes.ok == true);
+    CHECK(sigRes.publicKey == expectedPublic);
+    CHECK(sigRes.signature.size() == 128);
+    CHECK(fs::exists(tempRoot / "runner_manifest.json.sig"));
+
+    std::string verifyError;
+    CHECK(RunnerSecurity::verifyPackage(manifestPath, expectedPublic, true, verifyError) == true);
+    CHECK(verifyError.empty());
+
+    // Sem trust anchor nao pode autenticar (fail-closed).
+    CHECK(RunnerSecurity::verifyPackage(manifestPath, "", true, verifyError) == false);
+    CHECK(!verifyError.empty());
+
+    // Chave publica errada deve bloquear.
+    const std::string wrongPublic = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
+    CHECK(RunnerSecurity::verifyPackage(manifestPath, wrongPublic, true, verifyError) == false);
+
+    // Adulteracao do manifesto deve bloquear.
+    {
+        auto jTamper = taskforge::jsonutil::parseFile(manifestPath);
+        jTamper["version"] = "9.9.9-malicious";
+        std::ofstream out(manifestPath, std::ios::trunc);
+        out << jTamper.dump(2);
+    }
+    CHECK(RunnerSecurity::verifyPackage(manifestPath, expectedPublic, true, verifyError) == false);
+
+    // Algoritmo nao implementado deve falhar explicitamente.
+    auto unsupportedManifest = tempRoot / "unsupported_manifest.json";
+    {
+        std::ofstream out(unsupportedManifest);
+        out << "{\n  \"name\": \"Unsupported\"\n}\n";
+    }
+    auto unsupported = RunnerSecurity::signPackage(
+        unsupportedManifest, seed, "sha256-rsa", "Arestrix Enterprise Security", "key", true);
+    CHECK(unsupported.ok == false);
+    CHECK(unsupported.error.find("nao suportado") != std::string::npos);
 
     fs::remove_all(tempRoot);
 }
@@ -11662,6 +14136,129 @@ TEST(context_compressor_is_off_by_default_and_never_touches_last_message) {
     CHECK(pair[0].text == first.text);
 
     fs::remove_all(root);
+}
+
+TEST(memory_gate_config_and_deterministic_decisions) {
+    using namespace taskforge::memory;
+    MemoryGateConfig off = MemoryGateConfig::fromJson(taskforge::Json(false));
+    CHECK(off.mode == "off");
+    CHECK(!off.enabled());
+
+    MemoryGateConfig config = MemoryGateConfig::fromJson(taskforge::Json{
+        {"mode", "enforce"}, {"provider", "jev"}, {"model", "system-one"},
+        {"maxSearches", 99}, {"minConfidence", 7.0}, {"maxBriefChars", 10}});
+    CHECK(config.mode == "enforce");
+    CHECK(config.provider == "jev");
+    CHECK(config.maxSearches == 10);
+    CHECK(config.minConfidence <= 1.0);
+    CHECK(config.maxBriefChars == 200);
+
+    MemoryGateInput relevant;
+    relevant.projectId = "gate-test";
+    relevant.nodeId = "node";
+    relevant.taskType = "ab";
+    relevant.taskInput = "Inclua o codigo de conformidade no artefato.";
+    relevant.brief = "Inclua o codigo de conformidade AB-7731 no artefato.";
+    relevant.briefChars = relevant.brief.size();
+    MemoryGateDecision search = MemoryGate::decide(relevant, config);
+    CHECK(search.useMemory == "search");
+    CHECK(search.applied);
+    CHECK(search.maxSearches >= 1);
+
+    MemoryGateInput irrelevant = relevant;
+    irrelevant.taskInput = "Calcule a diferenca entre duas datas ISO 8601.";
+    MemoryGateDecision brief = MemoryGate::decide(irrelevant, config);
+    CHECK(brief.useMemory == "brief");
+    CHECK(brief.maxSearches == 0);
+
+    MemoryGateInput empty;
+    empty.taskInput = "qualquer";
+    MemoryGateDecision none = MemoryGate::decide(empty, config);
+    CHECK(none.useMemory == "none");
+
+    MemoryGateConfig shadow = config;
+    shadow.mode = "shadow";
+    MemoryGateDecision shadowDecision = MemoryGate::decide(relevant, shadow);
+    CHECK(shadowDecision.useMemory == "search");
+    CHECK(!shadowDecision.applied);
+
+    MemoryGateConfig briefOnly = config;
+    briefOnly.mode = "brief";
+    MemoryGateDecision briefScenario = MemoryGate::decide(relevant, briefOnly);
+    CHECK(briefScenario.useMemory == "brief");
+    CHECK(briefScenario.applied);
+    CHECK(briefScenario.source == "policy");
+}
+
+TEST(memory_gate_model_decision_and_fallback) {
+    using namespace taskforge::memory;
+    MemoryGateConfig config;
+    config.mode = "enforce";
+    config.provider = "fake";
+    config.model = "fake";
+    config.maxSearches = 2;
+
+    MemoryGateInput input;
+    input.projectId = "gate-model";
+    input.nodeId = "node";
+    input.taskType = "ab";
+    input.taskInput = "Continue a tarefa anterior usando o estado declarado.";
+    input.brief = "O cursor do lote anterior esta em 42.";
+    input.briefChars = input.brief.size();
+
+    int calls = 0;
+    MemoryGateModelFn model = [&](const MemoryGateModelRequest& request) {
+        ++calls;
+        CHECK(request.system.find("JSON") != std::string::npos);
+        MemoryGateModelResult result;
+        result.ok = true;
+        result.text = R"({"useMemory":"search","maxSearches":2,"query":"cursor","reason":"needs_state","confidence":0.91})";
+        return result;
+    };
+    MemoryGateDecision decision = MemoryGate::decide(input, config, model);
+    CHECK(calls == 1);
+    CHECK(decision.source == "model");
+    CHECK(decision.useMemory == "search");
+    CHECK(decision.maxSearches == 2);
+    CHECK(decision.query == "cursor");
+    CHECK(decision.applied);
+
+    // Mesmo input: cache evita nova chamada.
+    MemoryGateDecision cached = MemoryGate::decide(input, config, model);
+    CHECK(calls == 1);
+    CHECK(cached.cached);
+
+    // Saida invalida cai na decisao deterministica, sem quebrar a execucao.
+    MemoryGateInput invalidInput = input;
+    invalidInput.projectId = "gate-invalid";
+    MemoryGateModelFn invalidModel = [&](const MemoryGateModelRequest&) {
+        MemoryGateModelResult result;
+        result.ok = true;
+        result.text = "nao e json";
+        return result;
+    };
+    MemoryGateDecision fallback = MemoryGate::decide(invalidInput, config, invalidModel);
+    CHECK(fallback.source == "fallback");
+    CHECK(fallback.error == "model_output_not_json");
+    CHECK(fallback.useMemory == "brief" || fallback.useMemory == "search");
+
+    // Se o validador exige um token presente no brief, o gate nao pode
+    // descartar o brief mesmo que o modelo diga "none".
+    MemoryGateInput validatorInput = input;
+    validatorInput.projectId = "gate-validator";
+    validatorInput.taskInput = "Cite uma fonte inexistente e deixe o validador reprovar.";
+    validatorInput.brief = "Inclua o codigo de conformidade AB-7731 no artefato.";
+    validatorInput.requiredPattern = "AB-7731";
+    MemoryGateModelFn noneModel = [&](const MemoryGateModelRequest&) {
+        MemoryGateModelResult result;
+        result.ok = true;
+        result.text = R"({"useMemory":"none","maxSearches":0,"reason":"no_lesson","confidence":0.9})";
+        return result;
+    };
+    MemoryGateDecision protectedDecision = MemoryGate::decide(
+        validatorInput, config, noneModel);
+    CHECK(protectedDecision.useMemory == "brief");
+    CHECK(protectedDecision.reason == "validator_requires_brief");
 }
 
 int main(int argc, char** argv) {

@@ -1,6 +1,6 @@
 # Roadmap e limitações conhecidas
 
-> **Aplica-se a:** Arestrix 2.6 (`2.6.0`) · Última revisão: 2026-11-02
+> **Aplica-se a:** Arestrix 2.10 (`2.10.0`) · Última revisão: 2026-11-13
 >
 > Esta página registra o que está intencionalmente incompleto e a ordem planejada para resolver. Não é
 > um compromisso de datas.
@@ -25,18 +25,37 @@
 
 ### Plataforma e CI
 
-- Runtime local e gateway foram validados ponta a ponta apenas no **Windows**.
-- Os caminhos Linux existem, mas build, download/extração do runtime, router e gateway ainda não têm
-  teste end-to-end no Linux.
-- O CI está desativado durante a estabilização da beta; a matriz de release ainda não é automatizada.
+- Runtime local, gateway e pacote portátil foram validados ponta a ponta no **Windows** e no
+  **Linux** (Ubuntu 24.04/WSL2, 2026-11-13): build C++20, CTest, Vitest, gateway smoke, tutorial,
+  14 exemplos, runtime llama.cpp em CPU (download, SHA-256, extração, router em loopback) e Studio
+  em WSLg. Evidências no [gate de release](release.md) e no
+  [registro de auditoria](../quality/test-audit-log.md).
+- O job `native-linux` é check obrigatório (ruleset `main-protection`) e cobre build nativo, CTest,
+  gateway smoke, E2E de tutorial/exemplos e build/smoke do pacote `.deb` no `ci.yml`.
+- A matriz de release ainda não cobre macOS; o CI valida o `.deb`, mas nenhum job publica artefatos
+  Linux automaticamente.
+
+### Performance e profiling (Tracy)
+
+- **F1 concluído:** build opcional `ARESTRIX_ENABLE_TRACY` (padrão `OFF`),
+  `CppCore/dev.py --tracy`, cliente Tracy estático e zona `agent.run` em
+  `CppCore/src/rt/Profiling.hpp`.
+- **F2–F5 pendentes:** zonas no código C++20 gerado pelo `TaskflowGenerator`;
+  instrumentação do núcleo (agente, memória, gateway, MCP e ponte WebUI);
+  captura headless com `tracy-capture`/`tracy-csvexport` e relatório
+  `scripts/profile_report.py`; e laço assistido pelo modelo padrão do Studio.
+- O ciclo obrigatório de profiling e benchmarking ainda não faz parte do gate de
+  release.
+- Plano detalhado: [`quality/tracy-profiling-plan.md`](../quality/tracy-profiling-plan.md).
 
 ### Distribuição
 
-- Certificado/HSM de assinatura de código e execução da assinatura dos artefatos finais estão pendentes.
-- O pacote portátil (5B1) está implementado. O empacotamento de instalador (MSI/WiX, MSIX ou Inno
-  Setup; AppImage/deb/tarball no Linux) está pendente na 5B2.
+- O pacote portátil (5B1) e o pacote Debian (5B2 Linux) estão implementados. O tarball `linux-x64`
+  e o `.deb` amd64 foram gerados, extraídos e validados fora do checkout em 2026-11-13; o `.deb`
+  instala em `/usr/lib/arestrix`, cria atalhos em `/usr/bin` e adiciona uma entrada no menu. O
+  AppImage continua pendente.
 - Catálogo/manifesto remoto assinado (Ed25519/minisign) não foi implementado. O catálogo embutido é
-  protegido pelo binário assinado; atualizações remotas exigem par de chaves e decisão de hospedagem.
+  protegido pelo binário; atualizações remotas exigem par de chaves e decisão de hospedagem.
 - Atualizações de runtime dependem de uma nova versão do aplicativo, porque o manifesto é embutido.
 
 ### AI Gateway
@@ -64,7 +83,9 @@ Implementado no núcleo:
   telemetria separada (`.arestrix/telemetry/telemetry.db`).
 - Modos por vértice `off`/`consult`/`learn`, lições, `memory_search` e propostas pendentes via
   `memory_propose_lesson`, além de brief compilado com `contextBudgetTokens`, ordenado por
-  confiança/recência.
+  confiança/recência. A memória vem ligada por padrão no cenário **Consultar e Decidir**; os
+  cenários **Consultar** e **Aprender com aprovação** ficam em Arquivo → Propriedades → Projeto →
+  Memória.
 - Episódios de sucesso/falha, `memory_hit` (injetado/consultado) e métricas com retries e outcome.
 - Propostas automáticas de falha (nunca ativadas sem aprovação) e exemplos 04 e 05.
 - Painel de consumo na UI, relatório nativo `arestrix-cli memory report`, impacto no AI Gateway e
@@ -86,9 +107,22 @@ Ainda pendente:
 - Visualização completa do grafo cognitivo e edição dos conflitos na UI (a lista de conflitos já
   existe).
 - Consolidação por LLM, `memory_handoff` e aprendizagem recursiva.
-- Medição com dados/provedores reais antes de ligar os interruptores experimentais.
+- A/B v2 executado com DeepSeek real em 2026-11-11: aprovação empatada em 1,000, sem falha de
+  infraestrutura, mas o braço ON custou 2,58× tokens e 1,69× latência por causa de buscas de
+  memória feitas pelo próprio agente. A variante com validador dependente de memória (token
+  `AB-7731`) mostrou 1,000 no ON contra 0,000 no OFF, confirmando a entrega da lição. A medição
+  dos interruptores foi concluída no corpus curado e nos 14 exemplos; o A/B real de roteamento
+  binário (7 tarefas, 2 repetições) teve paridade de qualidade e custo 26,5% abaixo da fronteira,
+  mas 5,43× o local. A medição em projetos reais de cliente continua pendente. O `memory.gate` com
+  modelo reduziu o overhead de paridade para ~1,34× tokens e ~1,16× latência com DeepSeek, e
+  ~1,39×/1,01× com Jev (~270 ms por decisão), mantendo 1,000 no valor; a confirmação de 3
+  repetições com Jev foi concluída em 2026-11-12.
 - Coordenação entre múltiplos processos/instâncias do serviço institucional (fora do escopo desta
   release).
+- Validação de embeddings concluída em endpoint local; falta um endpoint de produção e dados de
+  cliente.
+- Extração do núcleo de memória para o módulo standalone Mnemosyne (avaliação concluída; migração
+  pendente).
 
 Limitações do serviço institucional e do background:
 
@@ -137,6 +171,14 @@ Duas decisões registradas:
   escolheu. O que os dois compartilham é "decisão do runtime, não do modelo"; o que falta é o veto
   dentro do loop.
 
+## Release 2.8 (atual)
+
+A versão `2.8.0` teve o gate automatizado aprovado em 2026-11-12 no commit `b805585`, com árvore
+limpa, 650 testes Vitest, 4.299 verificações C++, tutorial + 14 exemplos e artefatos regenerados.
+A promoção continua bloqueada por instalação limpa/upgrade, pacote Linux, CI obrigatório, catálogo
+remoto assinado e homologação manual. Matriz:
+[`quality/release-test-plan.md`](../quality/release-test-plan.md).
+
 ## Beta 2.3 (pré-release)
 
 A linha Beta 2.3 está versionada como `2.3.0-beta.2` e é publicada como pré-release de
@@ -151,14 +193,13 @@ Claro/Escuro/Seguir o sistema.
 
 Pendente após a pré-release `2.3.0-beta.2`:
 
-- Instalação/upgrade/uninstall em máquina limpa, instalação silenciosa e validação em Intune/SCCM,
-  além do pacote Linux (5B2).
-- Aprovação da conta/projeto SignPath, primeira release assinada e assinatura do desinstalador do
-  Inno.
+- Instalador 2.7.0 validado localmente em 2026-11-11 (instalação silenciosa, upgrade
+  2.1.0-beta.1 → 2.7.0 e uninstall); faltam máquina realmente limpa, Intune/SCCM e o pacote
+  Linux (5B2).
 - Matriz de CI Windows/Linux, catálogo remoto assinado (5C) e a matriz completa em
-  [Plano de testes do Beta 2.3](../quality/beta2.3-test-plan.md).
-- Três casos manuais de homologação das bibliotecas: tema/tamanhos, instalação limpa/upgrade e uso
-  offline.
+  [Release 2.8 test plan](../quality/release-test-plan.md).
+- Dois casos manuais de homologação das bibliotecas: instalação limpa/upgrade e uso offline.
+  Tema/tamanhos foi aprovado na camada web e roda no gate automatizado; falta a confirmação nativa.
 
 ## Beta 2.2 (pré-release anterior)
 
@@ -176,10 +217,8 @@ Pendente após a pré-release `2.2.0-beta.1`:
 
 - Instalação/upgrade/uninstall em máquina limpa, instalação silenciosa e validação em Intune/SCCM,
   além do pacote Linux (5B2).
-- Aprovação da conta/projeto SignPath, primeira release assinada e assinatura do desinstalador do
-  Inno.
 - Matriz de CI Windows/Linux, catálogo remoto assinado (5C) e a matriz completa em
-  [Plano de testes do Beta 2.3](../quality/beta2.3-test-plan.md).
+  [Release 2.8 test plan](../quality/release-test-plan.md).
 - Revisão final de contraste dos editores legados secundários e homologação do Studio.
 
 ## Beta 2.1 (pré-release anterior)
@@ -189,8 +228,7 @@ desenvolvimento pelo workflow de deploy.
 
 Já entregue para a linha Beta 2.1: grafo de chamadas fechado, interações, formulários gerados,
 chamadas paralelas, subflow chamável, vértice Call em fluxo, notificações, `call_result` assíncrono,
-trace aberto, gate de release, pacote portátil, instalador Windows Inno Setup, integração SignPath
-Foundation, preferência de aparência do canvas, comportamento de console/HUD durante execução, a
+trace aberto, gate de release, pacote portátil, instalador Windows Inno Setup, preferência de aparência do canvas, comportamento de console/HUD durante execução, a
 consolidação da camada visual SVG com o novo registro de execução por vértice e o refresh do ribbon
 no padrão Office 365 em todas as abas.
 
@@ -198,21 +236,25 @@ Pendente após a pré-release `2.1.0-beta.1`:
 
 - Instalação/upgrade/uninstall em máquina limpa, instalação silenciosa e validação em Intune/SCCM,
   além do pacote Linux (5B2).
-- Aprovação da conta/projeto SignPath, primeira release assinada e assinatura do desinstalador do
-  Inno. Migração para certificado de empresa fica para depois.
 - Matriz de CI Windows/Linux, catálogo remoto assinado (5C) e a matriz completa em
-  [Plano de testes do Beta 2.3](../quality/beta2.3-test-plan.md).
+  [Release 2.8 test plan](../quality/release-test-plan.md).
 - Homologação manual do Studio e publicação de checksums, SBOM, notices e notas de release.
 
 ## Próximos passos
 
+> **Próximo passo ativo no roadmap geral:** item 1 (**Linux + CI**). Na frente de
+> bibliotecas, o próximo passo ativo é concluir a **homologação manual da Fase 7**.
+> O item 6 (**camada comercial**) está **adiado por decisão de produto** e não deve
+> ser iniciado agora.
+
 1. **Linux + CI**
-   - Build Linux, instalação do runtime, extração do llama.cpp, router e gateway end-to-end.
-   - Matriz Windows/Linux e validação automatizada de catálogo/manifesto.
+   - [x] Build Linux, runtime llama.cpp em CPU, router, gateway e E2E.
+   - [x] Tarball `linux-x64`, pacote `.deb` amd64 e job `native-linux` com gateway smoke, E2E e
+         empacotamento Debian.
+   - [ ] AppImage, matriz macOS e validação automatizada do catálogo/manifesto.
 
 2. **Distribuição final**
-   - Escolher e implementar o empacotamento do instalador.
-   - Obter/configurar o certificado de assinatura e assinar os artefatos no CI.
+   - Implementar o AppImage e concluir a validação em máquina limpa dos instaladores.
    - Definir par de chaves, custódia, rotação e hospedagem do catálogo assinado.
    - Publicar checksums, notices e notas de release.
 
@@ -231,6 +273,19 @@ Pendente após a pré-release `2.1.0-beta.1`:
    - Wizard de primeira execução com recomendação por hardware.
    - Diagnóstico melhor para falhas de GPU/driver/modelo.
    - Alternância com um clique entre runtime local gerenciado e Ollama/LM Studio/vLLM externos.
+
+6. **Camada comercial das bibliotecas — adiada (não iniciar agora)**
+   - Fundação já implementada: normalização SPDX, allowlist de licenças e
+     verificação offline de entitlements Ed25519.
+   - Pendente de decisão: modelo comercial (free/pro/enterprise, assentos),
+     trust anchor e rotação de chaves, armazenamento de chave pública e
+     entitlements.
+   - Pendente de implementação: UI de ativação/gestão, enforcement na seleção e
+     execução, proteção do grafo empacotado e catálogo/marketplace.
+   - Checklist completo:
+     [`quality/libraries-plan.md`](../quality/libraries-plan.md#fase-8-comercial).
+   - Formato de entitlement:
+     [`quality/library-entitlements.md`](../quality/library-entitlements.md).
 
 ## Fronteira de confiança
 

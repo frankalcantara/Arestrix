@@ -8,6 +8,8 @@ import { LibraryAuditGate } from './LibraryAuditGate.ts';
 import { LibraryStore } from './LibraryStore.ts';
 import { GitHubSourceAdapter } from './sources/GitHubSourceAdapter.ts';
 import { sha256 } from '../hash.ts';
+import { normalizeLicense, normalizeLicenseAllowlist, validateLicense } from './LicensePolicy.ts';
+import { evaluateAssetEntitlement, verifyEntitlement } from './Entitlement.ts';
 import {
   builtinSkillToAsset,
   createSkillAsset,
@@ -23,6 +25,11 @@ import {
   serializedTemplateToAssetPayload,
   templateAssetId
 } from './adapters/templateAssetAdapter.ts';
+import {
+  createPipelineAsset,
+  pipelineAssetId,
+  serializedPipelineToAssetPayload
+} from './adapters/pipelineAssetAdapter.ts';
 import type { ISerializedTemplatePlugin } from '../templates/AgentTemplateTypes.ts';
 import {
   assetPayloadToMcpConfig,
@@ -39,6 +46,7 @@ import type {
   ILibraryImportResult,
   ILibraryInstallResult,
   ILibrarySnapshot,
+  ILibrarySignedEntitlement,
   ILibrarySource,
   ILibrarySyncResult,
   ISkillAssetPayload,
@@ -105,6 +113,25 @@ export class LibraryService {
     const asset = this.getAssetForSkill(skill);
     if (!asset || !skill.derivedFrom) return false;
     return asset.audit.hash !== skill.derivedFrom.hash;
+  }
+
+  /**
+   * Verifica o acesso comercial de um asset. Assets sem `access.requiresEntitlement`
+   * continuam livres; a ausência de entitlement só bloqueia quando o asset exige.
+   */
+  public async checkAssetEntitlement(
+    assetId: string,
+    entitlement: ILibrarySignedEntitlement | undefined,
+    publicKeyPem: string
+  ): Promise<{ allowed: boolean; reason: string }> {
+    const asset = this.registry.getAsset(assetId);
+    if (!asset) return { allowed: false, reason: 'Asset não encontrado.' };
+    if (!asset.access?.requiresEntitlement) {
+      return { allowed: true, reason: 'Asset sem exigência de entitlement.' };
+    }
+    if (!entitlement) return { allowed: false, reason: 'Entitlement ausente.' };
+    const check = await verifyEntitlement(entitlement, publicKeyPem);
+    return evaluateAssetEntitlement(asset, check);
   }
 
   /**
@@ -288,6 +315,7 @@ export class LibraryService {
     };
 
     const asset = this.createAssetForPayload(base, payload);
+    asset.access = source.access ? { ...source.access } : undefined;
 
     const saved = this.registry.upsertAsset({ ...asset, status: 'available' });
     if (!saved) return null;
@@ -408,7 +436,19 @@ export class LibraryService {
   /** Salva um template de vértice do catálogo na biblioteca, com auditoria. */
   public async saveTemplateToLibrary(
     template: ISerializedTemplatePlugin,
-    options: { libraryId?: string; scope?: LibraryScope; name?: string } = {}
+    options: {
+      libraryId?: string;
+      scope?: LibraryScope;
+      name?: string;
+      /** Atualiza um asset existente em vez de criar outro pelo id do template. */
+      assetId?: string;
+      /** Versão explícita; sem ela, um conteúdo alterado recebe bump de patch. */
+      version?: string;
+      /** Nota exibida no histórico da versão. */
+      changelog?: string;
+      /** Licença declarada; normalizada para SPDX quando possível. */
+      license?: string;
+    } = {}
   ): Promise<ILibraryAsset | null> {
     const library = options.libraryId
       ? this.registry.get(options.libraryId)
@@ -418,24 +458,69 @@ export class LibraryService {
     const audit = this.gate.auditTemplate(template);
     if (audit.verdict === 'REJECT') return null;
 
-    const id = templateAssetId(library.id, template.id || Date.now().toString(36));
-    const asset = createTemplateAsset({
+    const isPipeline = template.assetKind === 'pipeline';
+    const defaultId = isPipeline
+      ? pipelineAssetId(library.id, template.id || Date.now().toString(36))
+      : templateAssetId(library.id, template.id || Date.now().toString(36));
+    const id = options.assetId?.trim() || defaultId;
+    const existing = this.registry.getAsset(id);
+    if (existing && existing.provenance.authority !== 'user') {
+      return null;
+    }
+
+    const contentChanged = !existing
+      || existing.audit.hash !== audit.hash
+      || (Boolean(options.version) && options.version !== existing.version);
+    const version = options.version
+      || (existing ? (contentChanged ? this.bumpPatchVersion(existing.version) : existing.version) : (template.version || '1.0.0'));
+    const changelog = contentChanged
+      ? (options.changelog?.trim() || (existing ? 'Atualização de conteúdo.' : 'Versão inicial.'))
+      : existing?.changelog;
+    const now = new Date().toISOString();
+    const license = normalizeLicense(options.license || existing?.license || 'MIT');
+    if (license === 'NOASSERTION' || license.length > 128) return null;
+
+    const base = {
       id,
-      libraryId: library.id,
-      name: options.name?.trim() || template.name || 'Template de vértice',
-      description: template.description || 'Template de vértice importado do catálogo.',
-      category: template.category || 'Plugins Customizados',
-      version: template.version || '1.0.0',
-      license: 'MIT',
-      payload: serializedTemplateToAssetPayload(template),
+      libraryId: existing?.libraryId || library.id,
+      name: options.name?.trim() || template.name || (isPipeline ? 'Pipeline' : 'Template de vértice'),
+      description: template.description || (isPipeline
+        ? 'Pipeline empacotado como agente visual.'
+        : 'Template de vértice importado do catálogo.'),
+      category: template.category || (isPipeline ? 'Agentes' : 'Plugins Customizados'),
+      version,
+      license,
       audit,
       provenance: {
-        sourceKind: 'workspace',
+        ...(existing?.provenance || {}),
+        sourceKind: 'workspace' as const,
         sourceId: 'user',
         authority: 'user',
         importedAt: new Date().toISOString()
       }
-    });
+    };
+    const asset = isPipeline
+      ? createPipelineAsset({ ...base, payload: serializedPipelineToAssetPayload(template) })
+      : createTemplateAsset({ ...base, payload: serializedTemplateToAssetPayload(template) });
+
+    asset.createdAt = existing?.createdAt || now;
+    asset.updatedAt = now;
+    asset.changelog = changelog;
+    asset.access = existing?.access ? { ...existing.access } : undefined;
+    if (contentChanged) {
+      const previous = existing?.history ? [...existing.history] : [];
+      if (existing && !previous.some(release => release.version === existing.version && release.hash === existing.audit.hash)) {
+        previous.push({
+          version: existing.version,
+          hash: existing.audit.hash,
+          at: existing.updatedAt,
+          note: existing.changelog
+        });
+      }
+      asset.history = [...previous, { version, hash: audit.hash, at: now, note: changelog }];
+    } else {
+      asset.history = existing?.history;
+    }
 
     const saved = this.registry.upsertAsset(asset);
     if (!saved) return null;
@@ -489,8 +574,8 @@ export class LibraryService {
         ref
       },
       licenseAllowlist: options.licenseAllowlist?.length
-        ? [...options.licenseAllowlist]
-        : ['MIT', 'Apache-2.0', 'BSD-3-Clause', 'BSD-2-Clause', 'ISC']
+        ? normalizeLicenseAllowlist(options.licenseAllowlist)
+        : normalizeLicenseAllowlist(undefined)
     };
 
     this.registry.upsertSource(source);
@@ -530,12 +615,11 @@ export class LibraryService {
       return empty(manifest.errorCode || 'github_sync_failed', manifest.error || 'Falha ao sincronizar a fonte GitHub.');
     }
 
-    const license = manifest.license || 'NOASSERTION';
-    const allowlist = source.licenseAllowlist?.length
-      ? source.licenseAllowlist
-      : ['MIT', 'Apache-2.0', 'BSD-3-Clause', 'BSD-2-Clause', 'ISC'];
-    if (!allowlist.includes(license)) {
-      return empty('github_license_not_allowed', `Licença "${license}" não está na allowlist da fonte.`);
+    const license = normalizeLicense(manifest.license || 'NOASSERTION');
+    const allowlist = normalizeLicenseAllowlist(source.licenseAllowlist);
+    const licenseCheck = validateLicense(license, allowlist);
+    if (!licenseCheck.ok) {
+      return empty('github_license_not_allowed', licenseCheck.reason || `Licença "${license}" não está na allowlist da fonte.`);
     }
 
     let library = options.libraryId
@@ -752,9 +836,18 @@ export class LibraryService {
     return { ok: true, asset: saved, audit };
   }
 
-  private emptyPayloadForKind(kind: 'skill' | 'mcp'): ILibraryAssetPayload {
+  private emptyPayloadForKind(kind: 'skill' | 'mcp' | 'pipeline'): ILibraryAssetPayload {
     if (kind === 'skill') {
       return { kind: 'skill', markdownContent: '', systemPrompt: '', tools: [] };
+    }
+    if (kind === 'pipeline') {
+      return {
+        kind: 'pipeline',
+        template: {
+          id: '', name: '', taskType: 'subflow', description: '',
+          inputs: [], outputs: [], lambdaBodyTemplate: ''
+        }
+      };
     }
     return { kind: 'mcp', transport: 'stdio', command: '', args: [] };
   }
@@ -930,7 +1023,7 @@ export class LibraryService {
     const now = new Date().toISOString();
 
     for (const [index, asset] of snapshot.assets.entries()) {
-      if (!asset || (asset.payload?.kind !== 'skill' && asset.payload?.kind !== 'mcp' && asset.payload?.kind !== 'agent-template')) continue;
+      if (!asset || (asset.payload?.kind !== 'skill' && asset.payload?.kind !== 'mcp' && asset.payload?.kind !== 'agent-template' && asset.payload?.kind !== 'pipeline')) continue;
       const payload = this.mergePayload(asset.payload);
       const audit = this.auditPayload(asset.id || `import-${index}`, asset.name || 'Asset', asset, payload);
       const decision = this.gate.canInstall(audit, { allowCaution: true });
@@ -1084,6 +1177,7 @@ export class LibraryService {
   private createAssetForPayload(base: Record<string, any>, payload: ILibraryAssetPayload): ILibraryAsset {
     if (payload.kind === 'skill') return createSkillAsset({ ...(base as any), payload });
     if (payload.kind === 'agent-template') return createTemplateAsset({ ...(base as any), payload });
+    if (payload.kind === 'pipeline') return createPipelineAsset({ ...(base as any), payload });
     return createMcpAsset({ ...(base as any), payload });
   }
 
@@ -1106,6 +1200,14 @@ export class LibraryService {
       return {
         kind: 'agent-template',
         template: JSON.parse(JSON.stringify(templatePatch.template || current.template))
+      };
+    }
+
+    if (current.kind === 'pipeline') {
+      const pipelinePatch = (patch && patch.kind === 'pipeline' ? patch : {}) as Partial<typeof current>;
+      return {
+        kind: 'pipeline',
+        template: JSON.parse(JSON.stringify(pipelinePatch.template || current.template))
       };
     }
 
@@ -1144,6 +1246,10 @@ export class LibraryService {
       return this.gate.auditTemplate(payload.template);
     }
 
+    if (payload.kind === 'pipeline') {
+      return this.gate.auditTemplate(payload.template);
+    }
+
     const config: IMcpServerConfig = assetPayloadToMcpConfig({
       id,
       name,
@@ -1154,6 +1260,18 @@ export class LibraryService {
       ...this.gate.auditMcp(config),
       policyVersion: MCP_AUDIT_POLICY_VERSION
     };
+  }
+
+  /** Incrementa o patch de uma versão semver; versões livres viram sufixo `.N`. */
+  private bumpPatchVersion(version: string): string {
+    const match = /^(\d+)\.(\d+)\.(\d+)(.*)$/.exec(version || '');
+    if (match) {
+      return `${match[1]}.${match[2]}.${Number(match[3]) + 1}${match[4]}`;
+    }
+    const base = (version || '1.0.0').trim();
+    const suffix = /^(.*?)(?:\.(\d+))?$/.exec(base);
+    if (!suffix) return `${base}.1`;
+    return `${suffix[1]}.${Number(suffix[2] || 0) + 1}`;
   }
 
   private buildDerivedId(libraryId: string, source: ILibraryAsset, name: string): string {

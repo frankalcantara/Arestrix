@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
   activeSkillNameOf,
   applyMemoryMode,
+  claimAgentKeyFromValue,
+  claimAgentTargetFromForm,
   EMBEDDING_PROFILES,
   embeddingProfileFor,
   memoryModeOf,
@@ -18,7 +20,9 @@ import {
 } from '../src/core/types.ts';
 
 function config(partial: Partial<INodeMemoryConfig>): INodeMemoryConfig {
-  return { ...DEFAULT_NODE_MEMORY_CONFIG, ...partial };
+  const base = { ...DEFAULT_NODE_MEMORY_CONFIG };
+  delete base.mode;
+  return { ...base, ...partial };
 }
 
 describe('modelo de memória v2: modo + tema', () => {
@@ -138,5 +142,35 @@ describe('modelo de memória v2: modo + tema', () => {
     expect(qwen?.truncateDim).toBe(768);
     expect(qwen?.revision).toBe('');
     expect(embeddingProfileFor('qwen3-embedding-4b')).toBe(qwen);
+  });
+
+  it('normaliza o alvo do agente de claims vindo do formulário', () => {
+    expect(claimAgentTargetFromForm('')).toBeUndefined();
+    expect(claimAgentTargetFromForm(undefined)).toBeUndefined();
+    expect(claimAgentTargetFromForm('nao-e-json')).toBeUndefined();
+    expect(claimAgentTargetFromForm(JSON.stringify({
+      id: ' claims ',
+      graph: ' pipelines/main.json ',
+      node: ' extrator '
+    }))).toEqual({
+      id: 'claims',
+      graph: 'pipelines/main.json',
+      node: 'extrator'
+    });
+    expect(claimAgentTargetFromForm(JSON.stringify({ id: 'claims', graph: '', node: '' })))
+      .toEqual({ id: 'claims' });
+    expect(claimAgentTargetFromForm(JSON.stringify({ id: '', graph: '  ', node: '' })))
+      .toBeUndefined();
+    expect(claimAgentKeyFromValue(JSON.stringify({
+      graph: 'pipelines/main.json',
+      node: 'extrator',
+      id: 'claims'
+    }))).toBe(claimAgentKeyFromValue(JSON.stringify({
+      id: 'claims',
+      graph: 'pipelines/main.json',
+      node: 'extrator'
+    })));
+    expect(claimAgentKeyFromValue('')).toBe('');
+    expect(claimAgentKeyFromValue('valor-invalido')).toBe('valor-invalido');
   });
 });

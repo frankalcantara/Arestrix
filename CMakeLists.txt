@@ -10,8 +10,8 @@ message(STATUS "Arestrix ${ARESTRIX_VERSION}")
 
 # ---------------------------------------------------------------------------
 # Metadados de versao dos executaveis Windows (ProductName/ProductVersion/
-# FileVersion). A SignPath Foundation exige esses atributos nos binarios
-# assinados; o Inno Setup tambem usa o mesmo esquema.
+# FileVersion). O empacotamento Windows exige esses atributos nos binarios
+# O Inno Setup tambem usa o mesmo esquema.
 # ---------------------------------------------------------------------------
 if(WIN32)
   set(ARESTRIX_VERSION_RC_COMMA
@@ -70,6 +70,9 @@ option(ARESTRIX_ENABLE_TSAN "Ativa ThreadSanitizer (deteccao de data races em mu
 option(ARESTRIX_ENABLE_CLANG_TIDY "Ativa analise estatica Clang-Tidy integrada ao build" OFF)
 option(ARESTRIX_ENABLE_CPPCHECK "Ativa analise estatica Cppcheck integrada ao build" OFF)
 option(ARESTRIX_WARNINGS_AS_ERRORS "Trata avisos do compilador como erros fatais (/WX ou -Werror)" OFF)
+option(ARESTRIX_ENABLE_TRACY "Instrumenta o build com o cliente Tracy (somente desenvolvimento)" OFF)
+set(ARESTRIX_RUNNER_TRUST_ANCHOR "" CACHE STRING
+  "Chave publica Ed25519 (hex) embutida no Studio para verificar runners standalone")
 
 # Integracao com Clang-Tidy
 if(ARESTRIX_ENABLE_CLANG_TIDY)
@@ -230,6 +233,7 @@ add_library(arestrix_core STATIC
   ${SRC}/memory/MemoryTraversal.cpp
   ${SRC}/memory/MemoryPaths.cpp
   ${SRC}/memory/MemoryService.cpp
+  ${SRC}/memory/MemoryGate.cpp
   ${SRC}/memory/MemoryStateSchema.cpp
   ${SRC}/memory/MemoryPredicates.cpp
   ${SRC}/memory/MemoryAbProtocol.cpp
@@ -241,6 +245,7 @@ add_library(arestrix_core STATIC
   ${SRC}/project/CorporateVault.cpp
   ${SRC}/project/RunnerSecurity.cpp
   ${SRC}/project/RunnerPackaging.cpp
+  ${SRC}/project/ProjectArchive.cpp
   ${SRC}/search/ProjectSearch.cpp
   ${SRC}/search/Synonyms.cpp
   ${SRC}/search/SynonymAgent.cpp
@@ -253,6 +258,8 @@ add_library(arestrix_core STATIC
   ${SRC}/rt/Tools.cpp
   ${SRC}/rt/ArtifactValidation.cpp
   ${SRC}/rt/Agent.cpp
+  ${SRC}/rt/SystemOne.cpp
+  ${SRC}/rt/CreditAuditExecutor.cpp
   ${SRC}/rt/CallGraph.cpp
   ${SRC}/rt/AsyncCalls.cpp
   ${SRC}/rt/Interaction.cpp
@@ -288,7 +295,17 @@ add_library(arestrix_core STATIC
   ${SRC}/native/NativeMisc.cpp
   ${SRC}/native/NativeSqlite.cpp
   ${TP}/sqlite/sqlite3.c
-  ${TP}/simdjson/singleheader/simdjson.cpp)
+  ${TP}/simdjson/singleheader/simdjson.cpp
+  ${TP}/ed25519/add_scalar.c
+  ${TP}/ed25519/fe.c
+  ${TP}/ed25519/ge.c
+  ${TP}/ed25519/keypair.c
+  ${TP}/ed25519/key_exchange.c
+  ${TP}/ed25519/sc.c
+  ${TP}/ed25519/seed.c
+  ${TP}/ed25519/sha512.c
+  ${TP}/ed25519/sign.c
+  ${TP}/ed25519/verify.c)
 
 target_include_directories(arestrix_core PUBLIC
   ${CMAKE_CURRENT_BINARY_DIR}/generated
@@ -296,6 +313,7 @@ target_include_directories(arestrix_core PUBLIC
 target_include_directories(arestrix_core SYSTEM PUBLIC
   ${TP}/sqlite
   ${TP}/simdjson/singleheader
+  ${TP}/ed25519
   ${TP}/taskflow)
 
 # ---------------------------------------------------------------------------
@@ -356,14 +374,37 @@ endif()
 set_source_files_properties(${TP}/sqlite/sqlite3.c PROPERTIES
   COMPILE_DEFINITIONS "SQLITE_OMIT_LOAD_EXTENSION;SQLITE_DQS=0;SQLITE_THREADSAFE=1;SQLITE_DEFAULT_FOREIGN_KEYS=1;SQLITE_OMIT_DEPRECATED;SQLITE_OMIT_SHARED_CACHE;SQLITE_USE_URI=0;SQLITE_DEFAULT_MEMSTATUS=0;SQLITE_ENABLE_FTS5")
 if(MSVC)
-  set_source_files_properties(${TP}/sqlite/sqlite3.c ${TP}/simdjson/singleheader/simdjson.cpp PROPERTIES COMPILE_OPTIONS "/w")
+  set_source_files_properties(${TP}/sqlite/sqlite3.c ${TP}/simdjson/singleheader/simdjson.cpp
+    ${TP}/ed25519/add_scalar.c ${TP}/ed25519/fe.c ${TP}/ed25519/ge.c ${TP}/ed25519/keypair.c
+    ${TP}/ed25519/key_exchange.c ${TP}/ed25519/sc.c ${TP}/ed25519/seed.c ${TP}/ed25519/sha512.c ${TP}/ed25519/sign.c
+    ${TP}/ed25519/verify.c PROPERTIES COMPILE_OPTIONS "/w")
 else()
-  set_source_files_properties(${TP}/sqlite/sqlite3.c ${TP}/simdjson/singleheader/simdjson.cpp PROPERTIES COMPILE_OPTIONS "-w")
+  set_source_files_properties(${TP}/sqlite/sqlite3.c ${TP}/simdjson/singleheader/simdjson.cpp
+    ${TP}/ed25519/add_scalar.c ${TP}/ed25519/fe.c ${TP}/ed25519/ge.c ${TP}/ed25519/keypair.c
+    ${TP}/ed25519/key_exchange.c ${TP}/ed25519/sc.c ${TP}/ed25519/seed.c ${TP}/ed25519/sha512.c ${TP}/ed25519/sign.c
+    ${TP}/ed25519/verify.c PROPERTIES COMPILE_OPTIONS "-w")
 endif()
 
 find_package(Threads REQUIRED)
 target_compile_definitions(arestrix_core PRIVATE ARESTRIX_MEMORY_VERSION="${ARESTRIX_VERSION}")
 target_link_libraries(arestrix_core PUBLIC arestrix_security_flags Threads::Threads)
+
+# Perfilamento opcional (somente desenvolvimento). O release usa OFF e nao
+# carrega o cliente Tracy nem o servidor de captura.
+if(ARESTRIX_ENABLE_TRACY)
+  add_library(arestrix_tracy_client STATIC
+    "${CMAKE_SOURCE_DIR}/third_party/tracy/public/TracyClient.cpp")
+  target_include_directories(arestrix_tracy_client PUBLIC
+    "${CMAKE_SOURCE_DIR}/third_party/tracy/public")
+  target_compile_definitions(arestrix_tracy_client PUBLIC TRACY_ENABLE TRACY_ON_DEMAND)
+  target_link_libraries(arestrix_tracy_client PUBLIC Threads::Threads)
+  if(WIN32)
+    target_link_libraries(arestrix_tracy_client PUBLIC ws2_32 dbghelp)
+  endif()
+  target_link_libraries(arestrix_core PUBLIC arestrix_tracy_client)
+  target_compile_definitions(arestrix_core PUBLIC ARESTRIX_TRACY=1)
+  message(STATUS "[Perfil] Tracy habilitado (cliente em modo on-demand)")
+endif()
 if(WIN32)
   target_link_libraries(arestrix_core PUBLIC winhttp ws2_32 advapi32 ole32 shell32 user32 dxgi)
 endif()
@@ -468,8 +509,11 @@ if(ARESTRIX_BUILD_STUDIO)
     ${SRC}/project/ProjectManager.cpp
     ${SRC}/pi/PiProjectScanner.cpp
     ${SRC}/platform/StudioConsole.cpp)
-  target_link_libraries(arestrix PRIVATE arestrix_core arestrix_security_flags webui)
+  target_link_libraries(arestrix PRIVATE arestrix_gateway_core arestrix_core arestrix_security_flags webui)
   target_compile_definitions(arestrix PRIVATE ARESTRIX_STUDIO_VERSION="${ARESTRIX_VERSION}")
+  if(ARESTRIX_RUNNER_TRUST_ANCHOR)
+    target_compile_definitions(arestrix PRIVATE ARESTRIX_RUNNER_TRUST_ANCHOR="${ARESTRIX_RUNNER_TRUST_ANCHOR}")
+  endif()
   if(WIN32)
     arestrix_add_version_info(arestrix "Arestrix Studio" "arestrix.exe" "arestrix")
   endif()

@@ -131,7 +131,7 @@ def find_vcvars():
 def build_backend(run_tests: bool, hardening: bool = True, asan: bool = False, ubsan: bool = False, tsan: bool = False,
                   clang_tidy: bool = False, cppcheck: bool = False, warnings_as_errors: bool = False,
                   onnx: bool = False, onnx_dml: bool = False, onnx_root: str | None = None,
-                  build_dir: str | None = None):
+                  tracy: bool = False, build_dir: str | None = None):
     """Configura via CMake e compila os alvos nativos C++20 com as opcoes de seguranca solicitadas.
     
     Parametros:
@@ -145,6 +145,7 @@ def build_backend(run_tests: bool, hardening: bool = True, asan: bool = False, u
         clang_tidy (bool): Se True, integra a analise estatica do Clang-Tidy (.clang-tidy) ao build.
         cppcheck (bool): Se True, integra a analise estatica comportamental do Cppcheck ao build.
         warnings_as_errors (bool): Se True, trata avisos do compilador como erros fatais (-Werror / /WX).
+        tracy (bool): Se True, instrumenta o build com o cliente Tracy (somente desenvolvimento).
         build_dir (str | None): Diretorio de build customizado (relativo a ROOT ou absoluto).
     """
     if asan and tsan:
@@ -164,6 +165,7 @@ def build_backend(run_tests: bool, hardening: bool = True, asan: bool = False, u
         f"-DARESTRIX_ENABLE_CLANG_TIDY={'ON' if clang_tidy else 'OFF'}",
         f"-DARESTRIX_ENABLE_CPPCHECK={'ON' if cppcheck else 'OFF'}",
         f"-DARESTRIX_WARNINGS_AS_ERRORS={'ON' if warnings_as_errors else 'OFF'}",
+        f"-DARESTRIX_ENABLE_TRACY={'ON' if tracy else 'OFF'}"
     ]
 
     if onnx_dml:
@@ -286,6 +288,17 @@ def run_e2e() -> list[str]:
             continue
         if not verify_step(label, [sys.executable, str(script)]):
             failed.append(label)
+    advanced = ROOT / "scripts" / "memory_advanced_eval.py"
+    if not advanced.exists():
+        print(f"[Verify] {advanced.name} ausente; pulando.")
+    elif not verify_step("e2e advanced memory",
+                         [sys.executable, str(advanced), "--check", "--runs", "3"]):
+        failed.append("e2e advanced memory")
+    claim_agent = ROOT / "scripts" / "e2e_memory_claim_agent.py"
+    if not claim_agent.exists():
+        print(f"[Verify] {claim_agent.name} ausente; pulando.")
+    elif not verify_step("e2e claim agent", [sys.executable, str(claim_agent)]):
+        failed.append("e2e claim agent")
     return failed
 
 
@@ -325,6 +338,7 @@ Exemplos:
     ap.add_argument("--cppcheck", action="store_true", help="Ativa analise estatica Cppcheck integrada ao processo de compilacao")
     ap.add_argument("--warnings-as-errors", action="store_true", help="Trata avisos do compilador como erros fatais (-Werror / /WX)")
     ap.add_argument("--build-dir", default=None, help="Diretorio de build customizado (ex: build-asan, build-tsan, build-tidy)")
+    ap.add_argument("--tracy", action="store_true", help="Compila com o cliente Tracy para perfilamento local (nao usar em release)")
     ap.add_argument("--onnx", action="store_true", help="Compila a compressao de prosa com ONNX Runtime (ONNXRUNTIME_ROOT)")
     ap.add_argument("--onnx-dml", action="store_true", help="Compila com ONNX + DirectML (GPU; exige o pacote DirectML)")
     ap.add_argument("--onnx-root", default=None, help="Raiz do ONNX Runtime normalizada (padrao: ONNXRUNTIME_ROOT)")
@@ -370,7 +384,8 @@ Exemplos:
             onnx=args.onnx,
             onnx_dml=args.onnx_dml,
             onnx_root=args.onnx_root,
-            build_dir=args.build_dir,
+            tracy=args.tracy,
+            build_dir=args.build_dir
         )
 
     # 3. Passos de verificacao (continuam apos uma falha para agregar o relatorio)

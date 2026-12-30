@@ -10,6 +10,7 @@
 #include "project/ProjectManager.hpp"
 #include "project/GitSyncService.hpp"
 #include "project/RunnerService.hpp"
+#include "project/ProjectArchive.hpp"
 #include "project/OpenableFiles.hpp"
 #include "libraries/GitHubSource.hpp"
 #include "assistant/AssistantSession.hpp"
@@ -25,6 +26,9 @@
 #include "platform/Process.hpp"
 #include "platform/StudioConsole.hpp"
 #include "rt/Tools.hpp"
+#include "rt/CreditAuditExecutor.hpp"
+#include "gateway/GatewayStore.hpp"
+#include "gateway/GatewayTypes.hpp"
 #include "mcp/McpClient.hpp"
 #include "native/NativeTools.hpp"
 #include "rt/McpTools.hpp"
@@ -569,6 +573,60 @@ std::string activeMemoryDb(const std::string& projectId) {
 }
 
 bool configureProjectMemory(const std::string& projectId, bool persistent) {
+    static const bool auditProbeRegistered = []() {
+        auto& memory = taskforge::memory::MemoryService::getInstance();
+        memory.setCreditAuditContainerProbe([]() {
+            return taskforge::sandbox::SandboxManager::instance().isAvailable(
+                taskforge::sandbox::IsolationType::Container);
+        });
+        memory.setCreditAuditExecutor([](const taskforge::memory::CreditAuditExecutionRequest& request) {
+            return taskforge::rt::runCreditAuditInContainers(request);
+        });
+        memory.setCreditAuditBudget([](const taskforge::Json& request) {
+            const char* db = std::getenv("ARESTRIX_GATEWAY_DB");
+            if (!db || !*db) {
+                return taskforge::Json{{"ok", true}, {"allowed", true},
+                                       {"mode", "local"}};
+            }
+            taskforge::gateway::GatewayStore store;
+            std::string error;
+            if (!store.open(db, error) || !store.initSchema(error)) {
+                return taskforge::Json{{"ok", false}, {"error", error}};
+            }
+            const std::string project = request.value("projectId", std::string());
+            const std::string keyId = "memory-audit:" + project;
+            const long long limit = request.value("maxTokensPerDay", 20000LL);
+            if (!store.setBudget("key", keyId, "daily", -1.0, limit, true, 0.8, error)) {
+                return taskforge::Json{{"ok", false}, {"error", error}};
+            }
+            taskforge::gateway::RequestContext context;
+            context.requestId = "memory-audit";
+            context.keyId = keyId;
+            context.project = project;
+            context.runner = "memory-audit";
+            if (request.value("reconcile", false)) {
+                taskforge::gateway::TokenUsage usage;
+                usage.input = request.value("actualTokens", 0LL);
+                if (!store.reconcile(context, usage, 0.0, 0.0,
+                                     request.value("estimatedTokens", 0LL), error)) {
+                    return taskforge::Json{{"ok", false}, {"error", error}};
+                }
+                return taskforge::Json{{"ok", true}, {"allowed", true},
+                                       {"mode", "gateway"}};
+            }
+            taskforge::gateway::BudgetDecision decision;
+            if (!store.checkAndReserve(context, 0.0,
+                                       request.value("estimatedTokens", 0LL),
+                                       decision, error)) {
+                return taskforge::Json{{"ok", false}, {"error", error}};
+            }
+            return taskforge::Json{{"ok", true}, {"allowed", decision.allowed},
+                                   {"reason", decision.reason},
+                                   {"mode", "gateway"}};
+        });
+        return true;
+    }();
+    (void)auditProbeRegistered;
     return taskforge::memory::MemoryService::getInstance().configure(
         projectId, persistent, activeMemoryDb(projectId));
 }
@@ -1180,11 +1238,14 @@ void ui_call_mcp_tool(webui::window::event* e) {
 }
 
 // Wrapper de comunicação JS -> C++ (Criar Projeto)
+void refreshStudioClaimAgentsFromActiveProject();
+
 void ui_create_project(webui::window::event* e) {
     std::string jsonStr = e->get_string();
     try {
         auto manifest = taskforge::jsonutil::parse(jsonStr).get<taskforge::project::ProjectManifest>();
         bool ok = taskforge::project::ProjectManager::getInstance().createProject(manifest);
+        if (ok) refreshStudioClaimAgentsFromActiveProject();
         e->return_bool(ok);
     } catch (const std::exception& ex) {
         std::cerr << "[C++ Erro] ui_create_project: " << ex.what() << "\n";
@@ -1196,6 +1257,7 @@ void ui_create_project(webui::window::event* e) {
 void ui_load_project(webui::window::event* e) {
     std::string pathOrDir = e->get_string();
     bool ok = taskforge::project::ProjectManager::getInstance().loadProject(pathOrDir);
+    if (ok) refreshStudioClaimAgentsFromActiveProject();
     e->return_bool(ok);
 }
 
@@ -1997,7 +2059,7 @@ void ui_pick_file(webui::window::event* e) {
     }
 }
 
-// Wrapper JS -> C++ (Tela Abrir: subpastas, projetos, pacotes .arestrix e grafos .json de uma pasta).
+// Wrapper JS -> C++ (Tela Abrir: subpastas, projetos e grafos .json de uma pasta).
 // Payload: caminho em UTF-8 (vazio = diretorio atual).
 void ui_list_openable_entries(webui::window::event* e) {
     try {
@@ -2086,8 +2148,8 @@ void ui_list_subdirectories(webui::window::event* e) {
     }
 }
 
-// Wrapper JS -> C++ (Salvar pacote .arestrix em Base64 ou texto). Somente extensoes .arestrix / .json.
-void ui_save_arestrix_file(webui::window::event* e) {
+// Wrapper JS -> C++ (Salvar arquivo do projeto em JSON/Base64. Somente extensao .json).
+void ui_save_project_file(webui::window::event* e) {
     try {
         auto j = taskforge::jsonutil::parse(e->get_string());
         std::string targetPath = j.value("targetPath", "");
@@ -2096,8 +2158,8 @@ void ui_save_arestrix_file(webui::window::event* e) {
 
         std::filesystem::path p = taskforge::project::pathFromUtf8(targetPath);
         std::string ext = p.extension().string();
-        if (targetPath.empty() || (ext != ".arestrix" && ext != ".json")) {
-            std::cerr << "[C++ Erro] save_arestrix_file: extensao nao permitida: " << targetPath << "\n";
+        if (targetPath.empty() || ext != ".json") {
+            std::cerr << "[C++ Erro] save_project_file: extensao nao permitida: " << targetPath << "\n";
             e->return_bool(false);
             return;
         }
@@ -2112,16 +2174,16 @@ void ui_save_arestrix_file(webui::window::event* e) {
             out.write(content.data(), content.size());
         }
         out.close();
-        std::cout << "[C++] Pacote Arestrix gravado: " << targetPath << "\n";
+        std::cout << "[C++] Arquivo de projeto gravado: " << targetPath << "\n";
         e->return_bool(true);
     } catch (const std::exception& ex) {
-        std::cerr << "[C++ Erro] ui_save_arestrix_file: " << ex.what() << "\n";
+        std::cerr << "[C++ Erro] ui_save_project_file: " << ex.what() << "\n";
         e->return_bool(false);
     }
 }
 
-// Wrapper JS -> C++ (Carregar pacote .arestrix). Somente extensoes .arestrix / .json.
-void ui_load_arestrix_file(webui::window::event* e) {
+// Wrapper JS -> C++ (Carregar arquivo do projeto em JSON. Somente extensao .json).
+void ui_read_project_file(webui::window::event* e) {
     try {
         std::string payload = e->get_string();
         std::string filePath = payload;
@@ -2131,7 +2193,7 @@ void ui_load_arestrix_file(webui::window::event* e) {
 
         std::filesystem::path p = taskforge::project::pathFromUtf8(filePath);
         std::string ext = p.extension().string();
-        if (ext != ".arestrix" && ext != ".json") {
+        if (ext != ".json") {
             e->return_string("{\"success\":false,\"error\":\"Extensao nao permitida\"}");
             return;
         }
@@ -2153,8 +2215,32 @@ void ui_load_arestrix_file(webui::window::event* e) {
         resp["filePath"] = taskforge::project::pathToUtf8(p);
         e->return_string(resp.dump());
     } catch (const std::exception& ex) {
-        std::cerr << "[C++ Erro] ui_load_arestrix_file: " << ex.what() << "\n";
+        std::cerr << "[C++ Erro] ui_read_project_file: " << ex.what() << "\n";
         e->return_string("{\"success\":false,\"error\":\"Excecao interna\"}");
+    }
+}
+
+// Wrapper JS -> C++ (Exportar a pasta do projeto como .arestrix.zip para transporte/backup).
+void ui_export_project_zip(webui::window::event* e) {
+    try {
+        auto j = taskforge::jsonutil::parse(e->get_string());
+        const auto root = taskforge::project::pathFromUtf8(j.value("rootPath", std::string()));
+        const auto targetDir = taskforge::project::pathFromUtf8(j.value("targetDir", std::string()));
+        const std::string projectName = j.value("projectName", std::string());
+        std::filesystem::path outPath;
+        std::string error;
+        const bool ok = taskforge::project::ProjectArchive::exportProjectZip(
+            root, targetDir, projectName, outPath, error);
+        taskforge::Json res = {
+            {"ok", ok},
+            {"path", taskforge::project::pathToUtf8(outPath)},
+            {"error", error}
+        };
+        e->return_string(res.dump());
+    } catch (const std::exception& ex) {
+        std::cerr << "[C++ Erro] ui_export_project_zip: " << ex.what() << "\n";
+        taskforge::Json res = {{"ok", false}, {"error", ex.what()}};
+        e->return_string(res.dump());
     }
 }
 
@@ -2572,13 +2658,13 @@ void ui_git_create_remote_repo(webui::window::event* e) {
         std::string root = j.value("rootPath", "");
         if (root.empty()) root = taskforge::project::ProjectManager::getInstance().getCurrentProject().rootPath;
 
-        std::string remoteUrl, err;
-        bool ok = taskforge::project::GitSyncService::createRemoteRepo(provider, repoName, isPrivate, username, serverUrl, remoteUrl, err);
+        std::string remoteUrl, resolvedUsername, err;
+        bool ok = taskforge::project::GitSyncService::createRemoteRepo(provider, repoName, isPrivate, username, serverUrl, remoteUrl, resolvedUsername, err);
         if (ok && !root.empty()) {
             std::string initErr;
             taskforge::project::GitSyncService::initProjectRepo(root, remoteUrl, initErr);
         }
-        taskforge::Json res = {{"ok", ok}, {"remoteUrl", remoteUrl}, {"error", err}};
+        taskforge::Json res = {{"ok", ok}, {"remoteUrl", remoteUrl}, {"username", resolvedUsername}, {"error", err}};
         e->return_string(res.dump());
     } catch (const std::exception& ex) {
         taskforge::Json res = {{"ok", false}, {"error", ex.what()}};
@@ -2984,6 +3070,7 @@ public:
             return std::nullopt;
         }
         auto current = pm.getCurrentProject();
+        refreshStudioClaimAgentsFromActiveProject();
         return readMainGraph(current.rootPath, current);
     }
 
@@ -2994,6 +3081,7 @@ public:
             return std::nullopt;
         }
         auto current = pm.getCurrentProject();
+        refreshStudioClaimAgentsFromActiveProject();
         return readMainGraph(current.rootPath, current);
     }
 
@@ -3008,6 +3096,7 @@ public:
             return false;
         }
         f << schema.dump();
+        taskforge::assistant::registerStudioClaimAgentsFromGraph(schema, "pipelines/main.json");
         return true;
     }
 
@@ -3122,7 +3211,8 @@ public:
             }
         }
         return taskforge::Json{{"project", projectOut},
-                               {"workspace", memory.workspaceStatus(projectId)}};
+                               {"workspace", memory.workspaceStatus(projectId)},
+                               {"institution", memory.institutionStatus(projectId)}};
     }
 
     taskforge::Json memorySearch(const std::string& query, int limit,
@@ -3274,6 +3364,11 @@ void ui_assistant_status(webui::window::event* e) {
     e->return_string(taskforge::assistant::assistantStatus().dump());
 }
 
+void ui_memory_claim_agents(webui::window::event* e) {
+    refreshStudioClaimAgentsFromActiveProject();
+    e->return_string(taskforge::assistant::studioClaimAgentsJson().dump());
+}
+
 void ui_assistant_sessions(webui::window::event* e) {
     e->return_string(SessionStore(assistantProjectRoot()).list().dump());
 }
@@ -3313,6 +3408,7 @@ void ui_assistant_send(webui::window::event* e) {
         auto loaded = sessionId.empty() ? std::nullopt : store.load(sessionId);
         taskforge::assistant::Session session = loaded ? *loaded : SessionStore::create();
         taskforge::Json graph = req.contains("graph") ? req.at("graph") : taskforge::Json();
+        taskforge::assistant::registerStudioClaimAgentsFromGraph(graph, "pipelines/main.json");
         std::string locale = req.value("locale", std::string("pt-BR"));
 
         std::thread([session, root, text, graph, locale]() mutable {
@@ -3384,9 +3480,131 @@ void ui_assistant_cancel(webui::window::event* e) {
 
 } // namespace
 
+void refreshStudioClaimAgentsFromActiveProject() {
+    auto& pm = taskforge::project::ProjectManager::getInstance();
+    if (!pm.hasActiveProject()) {
+        taskforge::assistant::clearStudioClaimAgents();
+        return;
+    }
+    const auto current = pm.getCurrentProject();
+    taskforge::Json graph = taskforge::Json::object();
+    std::error_code ec;
+    const std::filesystem::path file =
+        std::filesystem::path(current.rootPath) / "pipelines" / "main.json";
+    if (std::filesystem::is_regular_file(file, ec)) {
+        auto parsed = taskforge::jsonutil::tryParse(taskforge::jsonutil::readFile(file));
+        if (parsed && parsed->is_object()) graph = *parsed;
+    }
+    if (!graph.is_object()) {
+        graph = taskforge::assistant::GraphDocument::emptySchema(current.name, current.projectId);
+    }
+    taskforge::assistant::registerStudioClaimAgentsFromGraph(graph, "pipelines/main.json");
+}
+
+
+static std::string trimRunnerKey(std::string value) {
+    const auto first = value.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return "";
+    const auto last = value.find_last_not_of(" \t\r\n");
+    return value.substr(first, last - first + 1);
+}
+
+static std::string runnerTrustAnchor() {
+    std::string key;
+    if (const char* envKey = std::getenv("ARESTRIX_RUNNER_PUBLIC_KEY")) {
+        key = envKey;
+    } else if (const char* envFile = std::getenv("ARESTRIX_RUNNER_PUBLIC_KEY_FILE")) {
+        std::ifstream in(envFile);
+        if (in.is_open()) {
+            std::stringstream ss;
+            ss << in.rdbuf();
+            key = ss.str();
+        }
+    }
+    if (key.empty()) {
+#ifndef ARESTRIX_RUNNER_TRUST_ANCHOR
+#define ARESTRIX_RUNNER_TRUST_ANCHOR ""
+#endif
+        key = ARESTRIX_RUNNER_TRUST_ANCHOR;
+    }
+    return trimRunnerKey(key);
+}
+
+static int runRunnerVerifyCli(int argc, char** argv) {
+    if (argc < 3) {
+        std::cerr << "Uso: arestrix --verify-runner <runner_manifest.json> "
+                     "[--public-key <hex> | --public-key-file <arquivo>]\n";
+        return 2;
+    }
+    const std::string manifest = argv[2];
+    std::string publicKey;
+    for (int i = 3; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--public-key" && i + 1 < argc) {
+            publicKey = argv[++i];
+        } else if (arg == "--public-key-file" && i + 1 < argc) {
+            std::ifstream in(argv[++i]);
+            if (!in.is_open()) {
+                std::cerr << "Nao foi possivel abrir a chave publica.\n";
+                return 3;
+            }
+            std::stringstream ss;
+            ss << in.rdbuf();
+            publicKey = ss.str();
+        } else {
+            std::cerr << "Opcao desconhecida: " << arg << "\n";
+            return 2;
+        }
+    }
+    publicKey = trimRunnerKey(publicKey);
+    if (publicKey.empty()) publicKey = runnerTrustAnchor();
+    std::string error;
+    const bool ok = taskforge::project::RunnerService::verifyPackage(manifest, publicKey, true, error);
+    if (ok) {
+        std::cout << "Assinatura valida: " << manifest << "\n";
+        return 0;
+    }
+    std::cerr << "Falha na verificacao do runner: " << error << "\n";
+    return 5;
+}
+
+static bool verifyStandaloneRunnerStartup() {
+    const fs::path executable = taskforge::platform::executablePath();
+    if (executable.empty()) return true;
+    const fs::path manifest = executable.parent_path() / "runner_manifest.json";
+    if (!fs::exists(manifest)) return true;
+
+    taskforge::Json j;
+    try {
+        j = taskforge::jsonutil::parseFile(manifest);
+    } catch (const std::exception& e) {
+        std::cerr << "[Seguranca] runner_manifest.json invalido: " << e.what() << "\n";
+        return false;
+    }
+    if (j.value("format", std::string()) != "arestrix-standalone-runner") return true;
+    if (!j.contains("signature") || !j["signature"].is_object()) return true;
+    if (!j["signature"].value("requiredForExecution", false)) return true;
+
+    const std::string publicKey = runnerTrustAnchor();
+    if (publicKey.empty()) {
+        std::cerr << "[Seguranca] Assinatura obrigatoria, mas nenhuma trust anchor Ed25519 foi configurada. "
+                     "Defina ARESTRIX_RUNNER_PUBLIC_KEY ou compile ARESTRIX_RUNNER_TRUST_ANCHOR.\n";
+        return false;
+    }
+    std::string error;
+    if (!taskforge::project::RunnerService::verifyPackage(manifest, publicKey, true, error)) {
+        std::cerr << "[Seguranca] Execucao bloqueada (fail-closed): " << error << "\n";
+        return false;
+    }
+    return true;
+}
 
 int main(int argc, char** argv) {
     taskforge::platform::setupStudioConsole();
+    if (argc >= 2 && std::string(argv[1]) == "--verify-runner") {
+        return runRunnerVerifyCli(argc, argv);
+    }
+    if (!verifyStandaloneRunnerStartup()) return 1;
     if (argc >= 2 && (std::string(argv[1]) == "run" || std::string(argv[1]) == "gen")) {
         return taskforge::cli::runCli(argc, argv);
     }
@@ -3486,8 +3704,9 @@ int main(int argc, char** argv) {
     win.bind("get_current_working_dir", ui_get_current_working_dir);
     win.bind("list_drives", ui_list_drives);
     win.bind("list_subdirectories", ui_list_subdirectories);
-    win.bind("save_arestrix_file", ui_save_arestrix_file);
-    win.bind("load_arestrix_file", ui_load_arestrix_file);
+    win.bind("save_project_file", ui_save_project_file);
+    win.bind("read_project_file", ui_read_project_file);
+    win.bind("export_project_zip", ui_export_project_zip);
     win.bind("ensure_workspace_directories", ui_ensure_workspace_directories);
     win.bind("write_workspace_asset", ui_write_workspace_asset);
     win.bind("read_workspace_asset", ui_read_workspace_asset);
@@ -3505,6 +3724,7 @@ int main(int argc, char** argv) {
     win.bind("stop_pipeline", ui_stop_pipeline);
     win.bind("answer_interaction", ui_answer_interaction);
     win.bind("assistant_status", ui_assistant_status);
+    win.bind("memory_claim_agents", ui_memory_claim_agents);
     win.bind("assistant_sessions", ui_assistant_sessions);
     win.bind("assistant_session_load", ui_assistant_session_load);
     win.bind("assistant_session_delete", ui_assistant_session_delete);
@@ -3549,21 +3769,33 @@ int main(int argc, char** argv) {
         uiIndex = projectRoot / "CppCore" / "ui" / "index.html";
     }
 
+    // No Linux, o FastWebUI tenta abrir o navegador antes do WebView e considera
+    // `xdg-open` bem-sucedido quando ele sai com 0. Em ambientes onde o xdg-open
+    // nao abre nada (WSL sem interoperabilidade), a janela GTK nunca era criada.
+    // Tentamos o WebView primeiro e mantemos o navegador como fallback para
+    // maquinas sem GTK 3/WebKitGTK 4.1. No Windows o comportamento nao muda.
+    auto showUi = [&win](const std::string& content) {
+#if defined(__linux__)
+        if (win.show_wv(content)) return;
+#endif
+        win.show(content);
+    };
+
     if (std::filesystem::exists(distIndex)) {
         std::cout << "[C++] Servindo a UI oficial: " << distIndex.string() << std::endl;
         bool rootOk = win.set_root_folder(distDir.string());
         if (rootOk) {
-            win.show("index.html");
+            showUi("index.html");
         } else {
-            win.show("dist/index.html");
+            showUi("dist/index.html");
         }
     } else if (std::filesystem::exists(uiIndex)) {
         std::cout << "[C++] Servindo UI de desenvolvimento: " << uiIndex.string() << std::endl;
         win.set_root_folder(uiIndex.parent_path().string());
-        win.show("index.html");
+        showUi("index.html");
     } else {
         std::cerr << "[C++ Erro] index.html nao foi encontrado em dist/ ou ui/." << std::endl;
-        win.show("<html><head><title>Arestrix</title><style>body{font-family:Segoe UI,sans-serif;padding:2rem;background:#0f172a;color:#f8fafc;text-align:center;}</style></head><body><h1>Arestrix Studio</h1><p>Frontend nao encontrado em dist/index.html.</p><p>Execute <code>npm run build</code> na pasta raiz do projeto.</p></body></html>");
+        showUi("<html><head><title>Arestrix</title><style>body{font-family:Segoe UI,sans-serif;padding:2rem;background:#0f172a;color:#f8fafc;text-align:center;}</style></head><body><h1>Arestrix Studio</h1><p>Frontend nao encontrado em dist/index.html.</p><p>Execute <code>npm run build</code> na pasta raiz do projeto.</p></body></html>");
     }
 
     webui::wait();

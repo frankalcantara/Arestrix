@@ -1,6 +1,6 @@
 # `arestrix-cli` — headless execution
 
-> **Applies to:** Arestrix 2.6 (`2.6.0`) · Last reviewed: 2026-11-02
+> **Applies to:** Arestrix 2.7 (`2.7.0`) · Last reviewed: 2026-11-10
 
 [Português](../pt-BR/arestrix-cli.md) · [Index](README.md)
 
@@ -58,7 +58,7 @@ arestrix-cli gen <graph.json>
 arestrix-cli check [--project <folder> | <graph.json>] [--require-env NAME]
 arestrix-cli doctor [--project <folder>]
 arestrix-cli env set|reset|list|check
-arestrix-cli memory report|health|doctor|trace|claims|paths|bridges|prune|purge|proposals|embeddings|reindex|consolidate|workspace|promote|unpromote|reopen|state|ab [--project <folder>]
+arestrix-cli memory report|brief|route|health|doctor|trace|claims|paths|bridges|prune|purge|proposals|embeddings|reindex|consolidate|workspace|promote|unpromote|reopen|state|ab [--project <folder>]
 arestrix-cli mcp list|test|tools [id]
 arestrix-cli project info|graphs|validate
 arestrix-cli completion powershell|bash|zsh
@@ -180,8 +180,9 @@ Runs claim extraction on demand over passages cited by approved executions. It
 requires `memory.claimExtraction` enabled and the Studio local agent available;
 memory sends the passage, catalog and output contract, and the local agent owns
 provider/model details. `memory.claimExtraction.agent` may select a project
-agent or graph; without it, the Studio default model is used. Maintenance uses
-the same path automatically. Proposals start pending and are reviewed through
+agent or graph; without it, the Studio default model is used. The command
+registers the agents from `pipelines/main.json` before running. Maintenance
+uses the same path automatically. Proposals start pending and are reviewed through
 `memory proposals`.
 
 `memory purge --drop-tombstones` removes the scope's tombstones together with
@@ -214,6 +215,29 @@ evidence and passages are deleted, and `purge_telemetry` is queued. Without
 `--async`, the command drains that queue and redacts literal copies from
 episodes; `--vacuum` compacts the database after the telemetry step. The first
 cut recognizes literal windows of at least 96 bytes, not paraphrases.
+
+### `memory brief`
+
+```powershell
+.\arestrix-cli.exe memory brief --project .\examples\04-memoria --task-type revisar_contraste --intent "Review the component contrast" --theme design --budget 4000 --json
+```
+
+Shows exactly the brief the runtime would inject, without calling a model. The
+command configures `pathServing` and `traversal` from the manifest
+`globalDefaults.memory` and returns `chars`, `pathIds`, `pathClaimIds`,
+`traversalIds` and the other ids in `info`. Useful for diagnosing why an item
+entered the context or stayed out.
+
+### `memory route`
+
+```powershell
+.\arestrix-cli.exe memory route --project .\examples\04-memoria --pipeline .\examples\04-memoria\pipelines\main.json --task-type revisar_contraste --json
+```
+
+Applies the same `ModelRouter` decision used by the runtime, reading
+`metadata.globalDefaults.routing` from the pipeline and the project validation
+statistics. In `shadow`, the decision is recorded but the executed tier stays
+current; in `binary`, the chosen tier replaces provider/model.
 
 ### `memory paths`
 
@@ -372,6 +396,27 @@ Lists servers, discovers tools and tests the connection before the pipeline.
 ```
 
 Inspects the manifest, lists pipelines and validates graph + codegen without compiling.
+
+### `runner-keygen`, `sign-runner` and `verify-runner`
+
+Ed25519 signing and verification for standalone runner manifests:
+
+```powershell
+# Generate a seed and its public key (keep the seed secret)
+.\arestrix-cli.exe runner-keygen --json
+
+# Sign a manifest with the private seed
+.\arestrix-cli.exe sign-runner .\dist\runner\runner_manifest.json `
+  --key $env:ARESTRIX_RUNNER_SIGNING_KEY --required --json
+
+# Verify with the public key (CI, operations or before launch)
+.\arestrix-cli.exe verify-runner .\dist\runner\runner_manifest.json `
+  --public-key $env:ARESTRIX_RUNNER_PUBLIC_KEY --required
+```
+
+`sign-runner` accepts `--key`/`--key-file`, `--algorithm`, `--issuer`, `--key-id` and `--required`.
+The private seed is never written to the manifest. `verify-runner` exits `0` for a valid signature
+and `5` for a fail-closed rejection.
 
 ### `completion`
 

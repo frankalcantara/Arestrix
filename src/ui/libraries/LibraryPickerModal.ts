@@ -7,7 +7,7 @@ import type { ILibraryAsset, ILibraryEntry, LibraryAuditVerdict } from '../../co
 import { t } from '../../i18n/index.ts';
 
 export interface ILibraryPickerOptions {
-  kind: 'skill' | 'mcp' | 'agent-template';
+  kind: 'skill' | 'mcp' | 'agent-template' | 'pipeline';
   projectId?: string;
   title?: string;
   subtitle?: string;
@@ -58,7 +58,7 @@ export class LibraryPickerModal extends BaseModal {
     this.state = { search: '' };
 
     // O catálogo de MCPs vive no Workspace; garante a biblioteca antes de abrir.
-    if ((options.kind === 'mcp' || options.kind === 'agent-template')
+    if ((options.kind === 'mcp' || options.kind === 'agent-template' || options.kind === 'pipeline')
       && !this.registry.list('workspace').some(library => !library.isBuiltin)) {
       this.service.ensureWorkspaceLibrary();
     }
@@ -264,12 +264,14 @@ export class LibraryPickerModal extends BaseModal {
     const asset = this.selectedAsset();
     const library = this.state.selectedLibraryId ? this.registry.get(this.state.selectedLibraryId) : undefined;
     if (!asset) {
-      const canImportCatalog = this.options?.kind !== 'agent-template';
+      const canImportCatalog = this.options?.kind !== 'agent-template' && this.options?.kind !== 'pipeline';
       return `
         <div class="properties-library-empty">
           ${this.escapeHtml(this.options?.kind === 'agent-template'
             ? lbl('empty_template_detail', 'Nenhum template nesta biblioteca. Salve um template do catálogo de vértices na biblioteca.')
-            : lbl('empty_detail', 'Selecione um asset na árvore. Se a biblioteca estiver vazia, importe o catálogo nas Propriedades.'))}
+            : this.options?.kind === 'pipeline'
+              ? lbl('empty_pipeline_detail', 'Nenhum pipeline nesta biblioteca. Salve o pipeline atual ou importe um projeto.')
+              : lbl('empty_detail', 'Selecione um asset na árvore. Se a biblioteca estiver vazia, importe o catálogo nas Propriedades.'))}
           ${canImportCatalog ? `<div class="properties-library-actions">
             <button type="button" class="btn btn-secondary-office" data-picker-import="${this.escapeHtml(library?.id || '')}">${this.escapeHtml(lbl('import_catalog', 'Importar catálogo'))}</button>
           </div>` : ''}
@@ -280,8 +282,12 @@ export class LibraryPickerModal extends BaseModal {
     const payload = asset.payload.kind === 'skill'
       ? `${asset.payload.tools.length} ${lbl('tools', 'ferramentas')}`
       : asset.payload.kind === 'agent-template'
-        ? `Template · ${asset.payload.template.taskType}`
-        : `${asset.payload.transport.toUpperCase()} · ${asset.payload.command || asset.payload.url || ''}`;
+        ? (asset.payload.template.assetKind === 'pipeline'
+          ? `Pipeline · ${asset.payload.template.childGraph?.nodes?.length ?? 0} nós`
+          : `Template · ${asset.payload.template.taskType}`)
+        : asset.payload.kind === 'pipeline'
+          ? `Pipeline · ${asset.payload.template.childGraph?.nodes?.length ?? 0} nós`
+          : `${asset.payload.transport.toUpperCase()} · ${asset.payload.command || asset.payload.url || ''}`;
     const canSelect = asset.audit.verdict !== 'REJECT' && asset.audit.verdict !== 'PENDING';
     const needsDownload = Boolean(asset.remote) && (
       asset.audit.verdict === 'PENDING'
@@ -294,9 +300,16 @@ export class LibraryPickerModal extends BaseModal {
         <div>
           <div class="properties-library-detail-title">${this.escapeHtml(asset.name)}</div>
           <div class="properties-library-detail-subtitle">
-            ${badge(asset.kind === 'skill' ? 'Skill' : asset.kind === 'agent-template' ? lbl('kind_template', 'Template') : 'MCP', 'accent')}
+            ${badge(asset.kind === 'skill' ? 'Skill' : asset.kind === 'agent-template'
+              ? (asset.payload.kind === 'agent-template' && asset.payload.template.assetKind === 'pipeline'
+                ? lbl('kind_pipeline', 'Pipeline')
+                : lbl('kind_template', 'Template'))
+              : asset.kind === 'pipeline'
+                ? lbl('kind_pipeline', 'Pipeline')
+                : 'MCP', 'accent')}
             ${badge(this.escapeHtml(asset.audit.verdict), verdictTone(asset.audit.verdict))}
             ${badge(asset.status === 'installed' ? lbl('installed', 'Instalado') : lbl('available', 'Disponível'), asset.status === 'installed' ? 'success' : 'neutral')}
+            ${asset.access?.requiresEntitlement ? badge(lbl('requires_entitlement', 'Requer licença'), 'warning') : ''}
           </div>
         </div>
         <div class="properties-library-detail-breadcrumb">${this.escapeHtml(library?.name || '')}</div>
@@ -305,10 +318,22 @@ export class LibraryPickerModal extends BaseModal {
       <div class="properties-library-meta">
         <div class="properties-library-meta-item"><span class="properties-library-meta-label">${lbl('source', 'Origem')}</span><span class="properties-library-meta-value">${this.escapeHtml(asset.provenance.sourceKind)} · ${this.escapeHtml(asset.provenance.authority || '')}</span></div>
         <div class="properties-library-meta-item"><span class="properties-library-meta-label">${lbl('license', 'Licença')}</span><span class="properties-library-meta-value">${this.escapeHtml(asset.license)}</span></div>
+        <div class="properties-library-meta-item"><span class="properties-library-meta-label">${lbl('version', 'Versão')}</span><span class="properties-library-meta-value">${this.escapeHtml(asset.version)}</span></div>
         <div class="properties-library-meta-item"><span class="properties-library-meta-label">${lbl('content', 'Conteúdo')}</span><span class="properties-library-meta-value">${this.escapeHtml(payload)}</span></div>
         <div class="properties-library-meta-item"><span class="properties-library-meta-label">${lbl('risk', 'Risco')}</span><span class="properties-library-meta-value">${asset.audit.riskScore}/100</span></div>
+        ${asset.changelog ? `<div class="properties-library-meta-item"><span class="properties-library-meta-label">${lbl('changelog', 'Alteração')}</span><span class="properties-library-meta-value">${this.escapeHtml(asset.changelog)}</span></div>` : ''}
         ${asset.remote ? `<div class="properties-library-meta-item"><span class="properties-library-meta-label">${lbl('remote_path', 'Caminho remoto')}</span><span class="properties-library-meta-value">${this.escapeHtml(asset.remote.path)}</span></div>` : ''}
       </div>
+      ${(asset.history?.length || 0) > 0 ? `
+        <div class="properties-library-history">
+          <div class="properties-library-meta-label">${lbl('history', 'Histórico de versões')}</div>
+          ${[...asset.history!].slice(-4).reverse().map(release => `
+            <div class="properties-library-meta-item">
+              <span class="properties-library-meta-value">v${this.escapeHtml(release.version)}${release.note ? ` · ${this.escapeHtml(release.note)}` : ''}</span>
+            </div>
+          `).join('')}
+        </div>
+      ` : ''}
       ${needsDownload ? `
         <div class="properties-library-actions">
           <button type="button" class="btn btn-primary-office" data-picker-download="${this.escapeHtml(asset.id)}">${this.escapeHtml(lbl('download', 'Baixar e auditar'))}</button>

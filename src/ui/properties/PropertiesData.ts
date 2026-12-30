@@ -5,10 +5,14 @@ import { LibraryRegistry, type LibraryScope } from '../../core/libraries/Library
 import { ProjectLibraryStore } from '../../core/libraries/ProjectLibraryStore.ts';
 import { bindLibraryBrowser, renderLibraryBrowser } from '../libraries/LibraryTree.ts';
 import { DEFAULT_PIPELINE_DEFAULTS } from '../../core/types.ts';
+import { MEMORY_SCENARIOS, memoryScenarioOf } from '../../core/memory/MemoryScenarios.ts';
+import { claimAgentKeyFromValue, claimExtractionEnabled, memoryModeOf } from '../../core/memory/MemoryConfig.ts';
 import { sanitizeEnvReferences } from '../../core/env/EnvironmentManager.ts';
 import type { CanvasBackground } from '../../view/CanvasPreferences.ts';
 import type { IProjectSettings, IResolvedSettings, IStudioCredentialsSnapshot, IStudioModelSettings, IStudioSettings, IWorkspaceSettings } from '../../core/settings/types.ts';
+import { defaultWorkspaceRunnerSettings } from '../../core/settings/WorkspaceSettingsStore.ts';
 import { t } from '../../i18n/index.ts';
+import type { IGitStatusResult } from '../../core/git/GitSyncManager.ts';
 import type {
   IPropertiesScopeConfig,
   IPropertySection,
@@ -34,9 +38,13 @@ export interface IPropertiesContext {
   saveStudio?: (values: Record<string, string>) => Promise<boolean>;
   saveStudioModel?: (values: Record<string, string>) => Promise<boolean>;
   saveStudioCredentials?: (values: Record<string, string>) => Promise<boolean>;
+  saveStudioGit?: (values: Record<string, string>) => Promise<boolean>;
+  gitStatus?: IGitStatusResult;
   saveWorkspace?: (values: Record<string, string>) => Promise<boolean>;
+  saveWorkspaceRunner?: (values: Record<string, string>) => Promise<boolean>;
   saveProject?: (values: Record<string, string>) => Promise<boolean>;
   saveProjectDefaults?: (values: Record<string, string>) => Promise<boolean>;
+  saveProjectMemory?: (values: Record<string, string>) => Promise<boolean>;
   saveProjectCompression?: (values: Record<string, string>) => Promise<boolean>;
   saveProjectEnvironment?: (values: Record<string, string>) => Promise<boolean>;
   saveLibraries?: (scope: LibraryScope, values: Record<string, string>) => Promise<boolean>;
@@ -249,6 +257,8 @@ function buildStudio(context: IPropertiesContext): IPropertiesScopeConfig {
     || (hasWindow ? (localStorage.getItem('arestrix_canvas_background') || 'light') : 'light');
   const sources = context.libraryRegistry?.listSources() || [];
   const enabledSources = sources.filter(source => source.enabled);
+  const gitStatus = context.gitStatus;
+  const gitAuthenticated = !!gitStatus?.accountUsername || (gitStatus?.gcmAccounts?.length ?? 0) > 0;
 
   return {
     scope: 'studio',
@@ -376,6 +386,58 @@ function buildStudio(context: IPropertiesContext): IPropertiesScopeConfig {
         ]
       }),
       section({
+        id: 'git-account',
+        title: label('section.git_account', 'Conta Git'),
+        description: label('studio.git_account_desc', 'Identidade do Git e autenticação no cofre do sistema operacional.'),
+        icon: 'git',
+        badge: label('badge.global', 'Global'),
+        content: `
+          ${note(label('studio.git_identity_hint', 'A senha ou token permanece exclusivamente no Git Credential Manager. A identidade abaixo é global e vale para todos os projetos.'), 'info')}
+          <div class="properties-form-grid">
+            <div class="form-row-grid">
+              <div class="form-group">
+                <label class="form-label" for="properties-git-user-name">${escapeHtml(label('label.git_user_name', 'Nome do usuário (user.name)'))}</label>
+                <input id="properties-git-user-name" class="form-input" type="text" data-property-input="userName" value="${escapeHtml(gitStatus?.userName || '')}" placeholder="${escapeHtml(label('studio.git_user_name_placeholder', 'Nome exibido nos commits'))}" />
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="properties-git-user-email">${escapeHtml(label('label.git_user_email', 'E-mail do usuário (user.email)'))}</label>
+                <input id="properties-git-user-email" class="form-input" type="email" data-property-input="userEmail" value="${escapeHtml(gitStatus?.userEmail || '')}" placeholder="usuario@example.com" />
+              </div>
+            </div>
+          </div>
+          ${grid([
+            row(label('label.git_installed', 'Git'), toneBadge(
+              gitStatus?.gitInstalled
+                ? `${label('value.installed', 'Instalado')}${gitStatus.gitVersion ? ' ' + gitStatus.gitVersion : ''}`
+                : label('value.git_not_installed', 'Não instalado'),
+              gitStatus?.gitInstalled ? 'success' : 'danger'
+            )),
+            row(label('label.git_identity_status', 'Identidade'), toneBadge(
+              gitStatus?.isIdentityConfigured ? label('value.configured', 'Configurada') : label('value.not_configured', 'Não configurada'),
+              gitStatus?.isIdentityConfigured ? 'success' : 'warning'
+            )),
+            row(label('label.git_authenticated_account', 'Conta autenticada'), gitStatus?.accountUsername
+              ? toneBadge(gitStatus.accountUsername, 'success')
+              : toneBadge(label('value.git_not_authenticated', 'Não autenticada'), 'warning')),
+            row(label('label.git_vault_accounts', 'Contas no cofre'), (gitStatus?.gcmAccounts?.length ?? 0) > 0
+              ? gitStatus!.gcmAccounts.map(account => toneBadge(account, 'neutral')).join(' ')
+              : muted(label('value.git_no_accounts', 'Nenhuma conta')))
+          ])}
+        `,
+        save: context.saveStudioGit
+          ? (values) => context.saveStudioGit!(values)
+          : undefined,
+        actions: [
+          {
+            id: 'studio.git-login',
+            label: gitAuthenticated
+              ? label('action.git_switch_account', 'Trocar conta')
+              : label('action.git_login', 'Efetuar login'),
+            kind: 'primary'
+          }
+        ]
+      }),
+      section({
         id: 'integrations',
         title: label('section.integrations', 'Integrações'),
         description: label('studio.integrations_desc', 'Conta Git, fontes de repositório e bibliotecas de assets.'),
@@ -385,7 +447,9 @@ function buildStudio(context: IPropertiesContext): IPropertiesScopeConfig {
           ${grid([
             row(label('label.github_repositories', 'Fontes de repositório'), `${escapeHtml(String(enabledSources.length))} / ${escapeHtml(String(sources.length))} ${label('value.active_plural', 'ativas')}`),
             row(label('label.libraries', 'Bibliotecas'), escapeHtml(String((context.libraryRegistry?.list('studio') || []).length))),
-            row(label('label.git_identity', 'Identidade Git'), toneBadge(label('value.managed_elsewhere', 'Gerenciada em conta Git'), 'neutral'))
+            row(label('label.git_identity', 'Identidade Git'), gitStatus?.isIdentityConfigured
+              ? toneBadge(`${gitStatus.userName || ''}${gitStatus.userEmail ? ` <${gitStatus.userEmail}>` : ''}`.trim() || label('value.configured', 'Configurada'), 'success')
+              : toneBadge(label('value.not_configured', 'Não configurada'), 'warning'))
           ])}
           ${list(enabledSources.map(source => `${escapeHtml(source.name)} <span class="properties-inline-code">${escapeHtml(source.github?.repo || '—')}</span>`), label('value.none', 'Nenhum item configurado.'))}
         `,
@@ -428,6 +492,7 @@ function buildWorkspace(context: IPropertiesContext): IPropertiesScopeConfig {
     autoVerifySkills: true,
     strictSecurityMode: true
   };
+  const runnerConfig = context.settings?.workspace.runner || defaultWorkspaceRunnerSettings();
 
   return {
     scope: 'workspace',
@@ -541,6 +606,107 @@ function buildWorkspace(context: IPropertiesContext): IPropertiesScopeConfig {
           : undefined
       }),
       section({
+        id: 'runner',
+        title: label('section.workspace_runner', 'Runner corporativo'),
+        description: label('workspace.runner_desc', 'Empacotamento, cofre de segredos e assinatura dos runners standalone.'),
+        icon: 'rocket',
+        badge: label('badge.workspace', 'Workspace'),
+        content: `
+          <div class="properties-subsection-title">${escapeHtml(label('runner.packaging_title', 'Empacotamento (Intune & SCCM)'))}</div>
+          <div class="form-row-grid properties-form-grid">
+            <div class="form-group">
+              <label class="form-label" for="properties-runner-pkg-format">${escapeHtml(label('runner.pkg_format', 'Formato de distribuição'))}</label>
+              <select id="properties-runner-pkg-format" class="form-select" data-property-input="runnerPkgFormat">
+                <option value="standalone-folder" ${runnerConfig.packaging.format === 'standalone-folder' ? 'selected' : ''}>Pasta standalone com scripts (.bat)</option>
+                <option value="msi-installer" ${runnerConfig.packaging.format === 'msi-installer' ? 'selected' : ''}>Instalador MSI (WiX)</option>
+                <option value="msix-package" ${runnerConfig.packaging.format === 'msix-package' ? 'selected' : ''}>Pacote MSIX</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="properties-runner-pkg-appid">${escapeHtml(label('runner.pkg_appid', 'ID da aplicação'))}</label>
+              <input id="properties-runner-pkg-appid" class="form-input" type="text" data-property-input="runnerPkgAppId" value="${escapeHtml(runnerConfig.packaging.appId || '')}" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="properties-runner-pkg-publisher">${escapeHtml(label('runner.pkg_publisher', 'Fabricante / Publisher'))}</label>
+              <input id="properties-runner-pkg-publisher" class="form-input" type="text" data-property-input="runnerPkgPublisher" value="${escapeHtml(runnerConfig.packaging.publisher || '')}" />
+            </div>
+          </div>
+          <div class="properties-check-grid properties-form-grid">
+            <label class="properties-check-row">
+              <input type="checkbox" data-property-input="runnerPkgDesktop" ${runnerConfig.packaging.createDesktopShortcut !== false ? 'checked' : ''} />
+              <span>${escapeHtml(label('runner.pkg_desktop', 'Atalho no Desktop'))}</span>
+            </label>
+            <label class="properties-check-row">
+              <input type="checkbox" data-property-input="runnerPkgStartMenu" ${runnerConfig.packaging.createStartMenuShortcut !== false ? 'checked' : ''} />
+              <span>${escapeHtml(label('runner.pkg_startmenu', 'Atalho no Menu Iniciar'))}</span>
+            </label>
+          </div>
+
+          <div class="properties-subsection-title">${escapeHtml(label('runner.vault_title', 'Cofre corporativo (zero secrets)'))}</div>
+          <div class="form-row-grid properties-form-grid">
+            <div class="form-group">
+              <label class="form-label" for="properties-runner-vault-provider">${escapeHtml(label('runner.vault_provider', 'Provedor de segredos'))}</label>
+              <select id="properties-runner-vault-provider" class="form-select" data-property-input="runnerVaultProvider">
+                <option value="windows-credential-vault" ${runnerConfig.vault.provider === 'windows-credential-vault' ? 'selected' : ''}>Cofre do Windows (DPAPI)</option>
+                <option value="azure-key-vault" ${runnerConfig.vault.provider === 'azure-key-vault' ? 'selected' : ''}>Azure Key Vault</option>
+                <option value="hybrid" ${runnerConfig.vault.provider === 'hybrid' ? 'selected' : ''}>Híbrido (Azure + DPAPI)</option>
+                <option value="none" ${runnerConfig.vault.provider === 'none' ? 'selected' : ''}>Somente variáveis do SO</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="properties-runner-akv-url">${escapeHtml(label('runner.akv_url', 'URL do Azure Key Vault (opcional)'))}</label>
+              <input id="properties-runner-akv-url" class="form-input properties-code-input" type="text" data-property-input="runnerAkvUrl" value="${escapeHtml(runnerConfig.vault.azureKeyVaultUrl || '')}" placeholder="https://corp-vault.vault.azure.net" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="properties-runner-akv-auth">${escapeHtml(label('runner.akv_auth', 'Autenticação Azure'))}</label>
+              <select id="properties-runner-akv-auth" class="form-select" data-property-input="runnerAkvAuth">
+                <option value="managed-identity" ${runnerConfig.vault.azureAuthMethod === 'managed-identity' ? 'selected' : ''}>Managed Identity (IMDS)</option>
+                <option value="service-principal" ${runnerConfig.vault.azureAuthMethod === 'service-principal' ? 'selected' : ''}>Service Principal</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="properties-runner-secret-prefix">${escapeHtml(label('runner.secret_prefix', 'Prefixo dos segredos'))}</label>
+              <input id="properties-runner-secret-prefix" class="form-input" type="text" data-property-input="runnerSecretPrefix" value="${escapeHtml(runnerConfig.vault.secretPrefix || 'Arestrix_')}" />
+            </div>
+          </div>
+          <label class="properties-check-row">
+            <input type="checkbox" checked disabled />
+            <span>${escapeHtml(label('runner.auto_purge_always', 'Limpeza imediata de memória RAM (SecureZeroMemory) — sempre habilitada'))}</span>
+          </label>
+
+          <div class="properties-subsection-title">${escapeHtml(label('runner.signature_title', 'Assinatura & integridade (fail-closed)'))}</div>
+          <label class="properties-check-row">
+            <input type="checkbox" checked disabled />
+            <span>${escapeHtml(label('runner.signature_always', 'Assinatura digital do pacote — sempre habilitada'))}</span>
+          </label>
+          <div class="form-row-grid properties-form-grid">
+            <div class="form-group">
+              <label class="form-label" for="properties-runner-sig-algorithm">${escapeHtml(label('runner.sig_algorithm', 'Algoritmo'))}</label>
+              <select id="properties-runner-sig-algorithm" class="form-select" data-property-input="runnerSigAlgorithm">
+                <option value="ed25519" ${runnerConfig.signature.algorithm === 'ed25519' ? 'selected' : ''}>Ed25519 (recomendado)</option>
+                <option value="hmac-sha256" ${runnerConfig.signature.algorithm === 'hmac-sha256' ? 'selected' : ''}>HMAC-SHA256 (legado)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="properties-runner-sig-keyid">${escapeHtml(label('runner.sig_keyid', 'Alias da chave / KeyId'))}</label>
+              <input id="properties-runner-sig-keyid" class="form-input" type="text" data-property-input="runnerSigKeyId" value="${escapeHtml(runnerConfig.signature.keyId || 'corp-signing-key-1')}" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="properties-runner-sig-issuer">${escapeHtml(label('runner.sig_issuer', 'Emissor / autoridade'))}</label>
+              <input id="properties-runner-sig-issuer" class="form-input" type="text" data-property-input="runnerSigIssuer" value="${escapeHtml(runnerConfig.signature.issuer || 'Arestrix Enterprise Security')}" />
+            </div>
+          </div>
+          <label class="properties-check-row">
+            <input type="checkbox" checked disabled />
+            <span>${escapeHtml(label('runner.signature_required_always', 'Exigir assinatura válida para execução — sempre habilitado'))}</span>
+          </label>
+          <p class="properties-hint">${escapeHtml(label('runner.hint', 'O runner standalone usa o cofre do Windows, limpa a memória após o uso e exige assinatura válida. A chave privada de assinatura continua no ambiente do sistema.'))}</p>
+        `,
+        save: context.saveWorkspaceRunner
+          ? (values) => context.saveWorkspaceRunner!(values)
+          : undefined
+      }),
+      section({
         id: 'memory',
         title: label('section.memory', 'Memória do Workspace'),
         description: label('workspace.memory_desc', 'Banco compartilhado usado apenas por promoções explícitas do projeto.'),
@@ -580,6 +746,26 @@ function buildProject(context: IPropertiesContext): IPropertiesScopeConfig {
   const resolvedSandbox = resolved?.sandbox;
   const resolvedCodeMode = resolved?.codeMode;
   const resolvedMemory = resolved?.memory;
+  const memory = ((resolvedMemory?.value || defaults.memory || {}) as Record<string, any>);
+  const claimAgentConfig = typeof memory.claimExtraction === 'object' && memory.claimExtraction
+    ? (memory.claimExtraction as Record<string, any>).agent
+    : undefined;
+  const claimAgentValue = claimAgentConfig
+    ? JSON.stringify(typeof claimAgentConfig === 'string'
+        ? { id: claimAgentConfig }
+        : claimAgentConfig)
+    : '';
+  const claimAgentLabel = claimAgentConfig
+    ? String((typeof claimAgentConfig === 'string'
+        ? claimAgentConfig
+        : claimAgentConfig.id || claimAgentConfig.graph || ''))
+    : '';
+  const memoryScenario = memoryScenarioOf(memory);
+  const memoryScenarioDescription = memoryScenario === 'custom'
+    ? 'Configuração atual não corresponde a um cenário; altere os campos abaixo ou escolha um cenário para voltar.'
+    : (MEMORY_SCENARIOS.find(scenario => scenario.id === memoryScenario)?.description || '');
+  const memoryGate = (memory.gate || {}) as Record<string, any>;
+  const memoryMode = memoryModeOf(memory);
   const safeEnvironment = sanitizeEnvReferences(manifest.environment || {});
   const envKeys = Object.keys(safeEnvironment);
   const pipelines = manifest.pipelines || [];
@@ -713,16 +899,6 @@ function buildProject(context: IPropertiesContext): IPropertiesScopeConfig {
               }).join('')}
             </div>
           </div>
-          <div class="properties-check-grid">
-            <label class="properties-check-row">
-              <input type="checkbox" data-property-input="memoryEnabled" ${(resolvedMemory?.value || defaults.memory)?.enabled ? 'checked' : ''} />
-              <span>${escapeHtml(label('label.memory_enabled', 'Memória ativada'))}</span>
-            </label>
-            <label class="properties-check-row">
-              <input type="checkbox" data-property-input="memoryPersistent" ${(resolvedMemory?.value || defaults.memory)?.persistent ? 'checked' : ''} />
-              <span>${escapeHtml(label('label.memory_persistent', 'Memória persistente'))}</span>
-            </label>
-          </div>
           <p class="properties-hint">${escapeHtml(label('project.defaults_origin_hint', 'Origem efetiva atual: modelo') )} ${originBadge(resolvedModel?.origin || 'project')} · ${escapeHtml(label('label.sandbox', 'Sandbox'))} ${originBadge(resolvedSandbox?.origin || 'project')}</p>
         `,
         save: context.saveProjectDefaults
@@ -730,9 +906,229 @@ function buildProject(context: IPropertiesContext): IPropertiesScopeConfig {
           : undefined,
         actions: [
           { id: 'project.open-local-models', label: label('action.manage_local_models', 'Gerenciar modelos locais'), kind: 'secondary' },
-          { id: 'project.open-http-policy', label: label('action.manage_http_policy', 'Gerenciar allowlist HTTP'), kind: 'secondary' },
-          { id: 'project.open-memory-advanced', label: label('action.manage_memory_advanced', 'Gerenciar memória avançada'), kind: 'secondary' }
+          { id: 'project.open-http-policy', label: label('action.manage_http_policy', 'Gerenciar allowlist HTTP'), kind: 'secondary' }
         ]
+      }),
+      section({
+        id: 'memory',
+        title: label('section.project_memory', 'Memória do Projeto'),
+        description: label('project.memory_desc', 'Cenário de memória do projeto e configuração avançada efetiva.'),
+        icon: 'brain',
+        badge: label('badge.project', 'Projeto'),
+        content: `
+          ${note(label('project.memory_scenario_hint', 'Escolha um cenário. Qualquer alteração nos campos avançados transforma o cenário em Personalizado.'), 'info')}
+          <label class="properties-check-row">
+            <input type="checkbox" data-property-input="memoryEnabled" ${memory.enabled !== false ? 'checked' : ''} />
+            <span>${escapeHtml(label('label.memory_enabled', 'Memória ativa'))}</span>
+          </label>
+          <div class="form-group" style="margin-top: 12px; max-width: 560px;">
+            <label class="form-label" for="properties-project-memory-scenario">${escapeHtml(label('label.memory_scenario', 'Cenário'))}</label>
+            <select id="properties-project-memory-scenario" class="form-select" data-property-input="memoryScenario">
+              ${memoryScenario === 'custom' ? `<option value="custom" selected disabled>${escapeHtml(label('value.memory_scenario_custom', 'Personalizado (configuração atual)'))}</option>` : ''}
+              ${MEMORY_SCENARIOS.map(scenario => `<option value="${scenario.id}" ${memoryScenario === scenario.id ? 'selected' : ''}>${escapeHtml(scenario.title)}</option>`).join('')}
+            </select>
+            <div class="properties-hint" id="properties-project-memory-scenario-description">${escapeHtml(memoryScenarioDescription)}</div>
+          </div>
+          <div class="form-row-grid properties-form-grid" style="margin-top: 12px;">
+            <div class="form-group">
+              <label class="form-label" for="properties-project-memory-mode">${escapeHtml(label('label.memory_mode', 'Modo'))}</label>
+              <select id="properties-project-memory-mode" class="form-select" data-property-input="memoryMode">
+                ${['off', 'consult', 'learn'].map(mode => `<option value="${mode}" ${memoryMode === mode ? 'selected' : ''}>${mode}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="properties-project-memory-budget">${escapeHtml(label('label.memory_budget', 'Orçamento do brief (tokens)'))}</label>
+              <input id="properties-project-memory-budget" class="form-input" type="number" min="0" max="32000" step="100" data-property-input="memoryBudget" value="${Number(memory.contextBudgetTokens ?? 800)}" />
+            </div>
+          </div>
+          <div class="form-row-grid properties-form-grid" style="margin-top: 12px;">
+            <div class="form-group">
+              <label class="form-label" for="properties-project-memory-gate-mode">${escapeHtml(label('label.memory_gate_mode', 'Porteiro (MemoryGate)'))}</label>
+              <select id="properties-project-memory-gate-mode" class="form-select" data-property-input="memoryGateMode">
+                ${['off', 'brief', 'shadow', 'enforce'].map(mode => `<option value="${mode}" ${(memoryGate.mode || 'off') === mode ? 'selected' : ''}>${mode}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="properties-project-memory-gate-max">${escapeHtml(label('label.memory_gate_max_searches', 'Máximo de buscas'))}</label>
+              <input id="properties-project-memory-gate-max" class="form-input" type="number" min="0" max="10" step="1" data-property-input="memoryGateMaxSearches" value="${Number(memoryGate.maxSearches ?? 2)}" />
+            </div>
+          </div>
+          <div class="form-row-grid properties-form-grid" style="margin-top: 12px;">
+            <div class="form-group">
+              <label class="form-label" for="properties-project-memory-gate-provider">${escapeHtml(label('label.memory_gate_provider', 'Provedor do porteiro'))}</label>
+              <input id="properties-project-memory-gate-provider" class="form-input properties-code-input" type="text" data-property-input="memoryGateProvider" value="${escapeHtml(memoryGate.provider || '')}" placeholder="jev / local / deepseek" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="properties-project-memory-gate-model">${escapeHtml(label('label.memory_gate_model', 'Modelo do porteiro'))}</label>
+              <input id="properties-project-memory-gate-model" class="form-input properties-code-input" type="text" data-property-input="memoryGateModel" value="${escapeHtml(memoryGate.model || '')}" placeholder="jev-latest" />
+            </div>
+          </div>
+          <div class="form-row-grid properties-form-grid" style="margin-top: 12px;">
+            <div class="form-group">
+              <label class="form-label" for="properties-project-memory-consolidation">${escapeHtml(label('label.memory_consolidation', 'Consolidação'))}</label>
+              <select id="properties-project-memory-consolidation" class="form-select" data-property-input="memoryConsolidation">
+                ${['off', 'idle', 'after_episodes'].map(mode => `<option value="${mode}" ${(memory.consolidationMode || 'off') === mode ? 'selected' : ''}>${mode}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-group" style="display: flex; align-items: end; padding-bottom: 4px;">
+              <label class="properties-check-row">
+                <input type="checkbox" data-property-input="memoryEmbeddings" ${memory.embeddingEnabled ? 'checked' : ''} />
+                <span>${escapeHtml(label('label.memory_embeddings', 'Busca semântica (embeddings)'))}</span>
+              </label>
+            </div>
+          </div>
+          <div class="properties-check-grid" style="margin-top: 12px;">
+            <label class="properties-check-row">
+              <input type="checkbox" data-property-input="memoryLocalOnly" ${memory.localOnly ? 'checked' : ''} />
+              <span>${escapeHtml(label('label.memory_local_only', 'Somente memória local (não enviar a modelo remoto)'))}</span>
+            </label>
+            <label class="properties-check-row">
+              <input type="checkbox" data-property-input="memoryClaimExtraction" ${claimExtractionEnabled(memory) ? 'checked' : ''} />
+              <span>${escapeHtml(label('label.memory_claim_extraction', 'Extração de afirmações'))}</span>
+            </label>
+          </div>
+          <div class="form-group" style="margin-top: 12px; max-width: 640px;">
+            <label class="form-label" for="properties-project-memory-claim-agent">${escapeHtml(label('label.memory_claim_agent', 'Agente de extração de afirmações'))}</label>
+            <select id="properties-project-memory-claim-agent" class="form-select" data-property-input="memoryClaimAgent">
+              <option value="">${escapeHtml(label('value.memory_claim_agent_default', 'Modelo padrão do Studio'))}</option>
+              ${claimAgentValue ? `<option value="${escapeHtml(claimAgentValue)}" selected>${escapeHtml(claimAgentLabel || label('value.memory_claim_agent_configured', 'Alvo configurado'))}</option>` : ''}
+            </select>
+            <div class="properties-hint" id="properties-project-memory-claim-agent-status">${escapeHtml(label('value.memory_claim_agent_loading', 'Carregando agentes do projeto...'))}</div>
+          </div>
+        `,
+        save: context.saveProjectMemory
+          ? (values) => context.saveProjectMemory!(values)
+          : undefined,
+        bind: (root) => {
+          const scenarioSelect = root.querySelector<HTMLSelectElement>('[data-property-input="memoryScenario"]');
+          if (!scenarioSelect) return;
+          const claimAgentSelect = root.querySelector<HTMLSelectElement>('[data-property-input="memoryClaimAgent"]');
+          const claimAgentStatus = root.querySelector<HTMLElement>('#properties-project-memory-claim-agent-status');
+          const claimToggle = root.querySelector<HTMLInputElement>('[data-property-input="memoryClaimExtraction"]');
+          const syncClaimAgent = () => {
+            if (claimAgentSelect) claimAgentSelect.disabled = !claimToggle?.checked;
+          };
+          syncClaimAgent();
+          claimToggle?.addEventListener('change', syncClaimAgent);
+          if (claimAgentSelect) {
+            const webui = typeof window !== 'undefined' ? (window as any).webui : null;
+            const parse = (raw: any) => (typeof raw === 'string' ? JSON.parse(raw) : raw);
+            if (!webui || typeof webui.call !== 'function') {
+              if (claimAgentStatus) {
+                claimAgentStatus.textContent = label(
+                  'value.desktop_only', 'Disponível no app desktop');
+              }
+            } else {
+              const currentValue = claimAgentSelect.value;
+              const currentKey = claimAgentKeyFromValue(currentValue);
+              Promise.resolve(webui.call('memory_claim_agents'))
+                .then((raw: any) => {
+                  const agents = parse(raw);
+                  const list = Array.isArray(agents) ? agents : [];
+                  const defaultLabel = label(
+                    'value.memory_claim_agent_default', 'Modelo padrão do Studio');
+                  const options = [`<option value="">${escapeHtml(defaultLabel)}</option>`];
+                  const values = new Set<string>();
+                  const valueByKey = new Map<string, string>();
+                  for (const agent of list) {
+                    const value = JSON.stringify({
+                      id: String(agent?.id || ''),
+                      graph: String(agent?.graph || ''),
+                      node: String(agent?.node || '')
+                    });
+                    const key = claimAgentKeyFromValue(value);
+                    values.add(key);
+                    valueByKey.set(key, value);
+                    const text = String(agent?.label || agent?.id || agent?.node || '');
+                    options.push(`<option value="${escapeHtml(value)}">${escapeHtml(text)}</option>`);
+                  }
+                  claimAgentSelect.innerHTML = options.join('');
+                  if (currentValue && !values.has(currentKey)) {
+                    const option = document.createElement('option');
+                    option.value = currentValue;
+                    option.textContent = label(
+                      'value.memory_claim_agent_unavailable',
+                      'Alvo configurado (não encontrado no projeto)');
+                    claimAgentSelect.appendChild(option);
+                  }
+                  claimAgentSelect.value = valueByKey.get(currentKey) ?? currentValue;
+                  if (claimAgentStatus) {
+                    claimAgentStatus.textContent = currentValue && !values.has(currentKey)
+                      ? label(
+                          'value.memory_claim_agent_unavailable_hint',
+                          'O alvo salvo não existe no pipeline atual. O runtime falha fechado até ele ser registrado.')
+                      : list.length
+                        ? label('value.memory_claim_agent_count', 'Agentes disponíveis: {count}')
+                          .replace('{count}', String(list.length))
+                        : label(
+                            'value.memory_claim_agent_none',
+                            'Nenhum agente no pipeline atual; será usado o modelo padrão do Studio.');
+                  }
+                  syncClaimAgent();
+                })
+                .catch(() => {
+                  if (claimAgentStatus) {
+                    claimAgentStatus.textContent = label(
+                      'value.memory_claim_agent_load_failed',
+                      'Não foi possível carregar os agentes do projeto.');
+                  }
+                });
+            }
+          }
+          const description = root.querySelector<HTMLElement>('#properties-project-memory-scenario-description');
+          const customText = label(
+            'value.memory_scenario_custom_hint',
+            'Configuração atual não corresponde a um cenário; altere os campos abaixo ou escolha um cenário para voltar.');
+          const field = (name: string) => root.querySelector<HTMLInputElement | HTMLSelectElement>(`[data-property-input="${name}"]`);
+          const setField = (name: string, value: unknown) => {
+            const element = field(name);
+            if (!element) return;
+            if (element instanceof HTMLInputElement && element.type === 'checkbox') {
+              element.checked = Boolean(value);
+            } else {
+              element.value = String(value ?? '');
+            }
+          };
+          const markCustom = () => {
+            if (!scenarioSelect.querySelector('option[value="custom"]')) {
+              const option = document.createElement('option');
+              option.value = 'custom';
+              option.textContent = label('value.memory_scenario_custom', 'Personalizado (configuração atual)');
+              scenarioSelect.appendChild(option);
+            }
+            scenarioSelect.value = 'custom';
+            if (description) description.textContent = customText;
+          };
+          scenarioSelect.addEventListener('change', () => {
+            const preset = MEMORY_SCENARIOS.find(scenario => scenario.id === scenarioSelect.value);
+            if (!preset) return;
+            if (description) description.textContent = preset.description;
+            const gate = (preset.memory.gate || {}) as Record<string, unknown>;
+            setField('memoryMode', preset.memory.mode || 'consult');
+            setField('memoryBudget', preset.memory.contextBudgetTokens ?? 800);
+            setField('memoryGateMode', gate.mode || 'off');
+            setField('memoryGateProvider', gate.provider || '');
+            setField('memoryGateModel', gate.model || '');
+            setField('memoryGateMaxSearches', gate.maxSearches ?? 2);
+            setField('memoryConsolidation', preset.memory.consolidationMode || 'off');
+            setField('memoryEmbeddings', Boolean(preset.memory.embeddingEnabled));
+            setField('memoryLocalOnly', Boolean(preset.memory.localOnly));
+            setField('memoryClaimExtraction', Boolean(preset.memory.claimExtraction));
+            syncClaimAgent();
+          });
+          const advanced = new Set([
+            'memoryMode', 'memoryBudget', 'memoryGateMode', 'memoryGateProvider',
+            'memoryGateModel', 'memoryGateMaxSearches', 'memoryConsolidation',
+            'memoryEmbeddings', 'memoryLocalOnly', 'memoryClaimExtraction',
+            'memoryClaimAgent'
+          ]);
+          root.querySelectorAll<HTMLElement>('[data-property-input]').forEach(element => {
+            const name = element.getAttribute('data-property-input') || '';
+            if (!advanced.has(name)) return;
+            element.addEventListener('change', markCustom);
+            element.addEventListener('input', markCustom);
+          });
+        }
       }),
       section({
         id: 'compression',

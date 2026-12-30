@@ -1,6 +1,6 @@
 # `arestrix-cli` — execução sem interface
 
-> **Aplica-se a:** Arestrix 2.6 (`2.6.0`) · Última revisão: 2026-11-02
+> **Aplica-se a:** Arestrix 2.7 (`2.7.0`) · Última revisão: 2026-11-10
 
 [English](../en/arestrix-cli.md) · [Índice](README.md)
 
@@ -58,7 +58,7 @@ arestrix-cli gen <grafo.json>
 arestrix-cli check [--project <pasta> | <grafo.json>] [--require-env NOME]
 arestrix-cli doctor [--project <pasta>]
 arestrix-cli env set|reset|list|check
-arestrix-cli memory report|health|doctor|trace|claims|paths|bridges|prune|purge|proposals|embeddings|reindex|consolidate|workspace|promote|unpromote|reopen|state|ab [--project <pasta>]
+arestrix-cli memory report|brief|route|health|doctor|trace|claims|paths|bridges|prune|purge|proposals|embeddings|reindex|consolidate|workspace|promote|unpromote|reopen|state|ab [--project <pasta>]
 arestrix-cli mcp list|test|tools [id]
 arestrix-cli project info|graphs|validate
 arestrix-cli completion powershell|bash|zsh
@@ -181,7 +181,8 @@ aprovadas. Exige `memory.claimExtraction` ligado e o agente local do Studio
 disponível; a memória envia o trecho, o catálogo e o contrato de saída, e o
 agente local cuida de provedor/modelo. `memory.claimExtraction.agent` pode
 selecionar um agente ou grafo do projeto; sem ele, usa o modelo padrão do Studio.
-A manutenção usa o mesmo caminho automaticamente. As propostas nascem pendentes
+O comando registra os agentes de `pipelines/main.json` antes de executar. A
+manutenção usa o mesmo caminho automaticamente. As propostas nascem pendentes
 e são revisadas por `memory proposals`.
 
 `memory purge --drop-tombstones` remove as lápides do escopo junto com o
@@ -214,6 +215,29 @@ lápide, evidências e trechos são removidos e `purge_telemetry` entra na fila.
 Sem `--async`, o comando drena a fila e redige cópias literais dos episódios;
 `--vacuum` compacta o banco depois da telemetria. O primeiro corte reconhece
 janelas literais de pelo menos 96 bytes, não paráfrases.
+
+### `memory brief`
+
+```powershell
+.\arestrix-cli.exe memory brief --project .\examples\04-memoria --task-type revisar_contraste --intent "Revisar o contraste do componente" --theme design --budget 4000 --json
+```
+
+Mostra exatamente o brief que o runtime injetaria, sem chamar modelo. O comando
+configura `pathServing` e `traversal` a partir de `globalDefaults.memory` do
+manifesto e devolve `chars`, `pathIds`, `pathClaimIds`, `traversalIds` e os
+demais ids em `info`. Util para diagnosticar por que um item entrou ou nao no
+contexto.
+
+### `memory route`
+
+```powershell
+.\arestrix-cli.exe memory route --project .\examples\04-memoria --pipeline .\examples\04-memoria\pipelines\main.json --task-type revisar_contraste --json
+```
+
+Aplica a mesma decisao do `ModelRouter` usada pelo runtime, lendo
+`metadata.globalDefaults.routing` do pipeline e as estatisticas de validacao do
+projeto. Em `shadow`, a decisao e registrada mas o tier executado continua o
+atual; em `binary`, o tier escolhido substitui provider/model.
 
 ### `memory paths`
 
@@ -370,6 +394,27 @@ Lista servidores, descobre ferramentas e testa a conexão antes do pipeline.
 ```
 
 Inspeciona o manifesto, lista pipelines e valida grafo + codegen sem compilar.
+
+### `runner-keygen`, `sign-runner` e `verify-runner`
+
+Assinatura e verificação Ed25519 de manifestos de runner standalone:
+
+```powershell
+# Gera uma seed e a chave pública (guarde a seed em segredo)
+.\arestrix-cli.exe runner-keygen --json
+
+# Assina o manifesto com a seed privada
+.\arestrix-cli.exe sign-runner .\dist\runner\runner_manifest.json `
+  --key $env:ARESTRIX_RUNNER_SIGNING_KEY --required --json
+
+# Verifica com a chave pública (CI, operação ou antes de iniciar)
+.\arestrix-cli.exe verify-runner .\dist\runner\runner_manifest.json `
+  --public-key $env:ARESTRIX_RUNNER_PUBLIC_KEY --required
+```
+
+`sign-runner` aceita `--key`/`--key-file`, `--algorithm`, `--issuer`, `--key-id` e `--required`.
+A seed privada nunca é gravada no manifesto. `verify-runner` retorna `0` para assinatura válida
+e `5` para bloqueio fail-closed.
 
 ### `completion`
 

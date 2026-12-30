@@ -1,13 +1,14 @@
 # How Arestrix memory works
 
-> **Applies to:** Arestrix 2.6 — last reviewed: 2026-11-02
+> **Applies to:** Arestrix 2.10 — last reviewed: 2026-11-13
 >
-> A one-page guide and reference for project memory. Memory is optional, local and owned by the
-> project. There is no automatic import of old formats.
+> A one-page guide and reference for project memory. Memory is local, owned by the project and
+> on by default; it can be turned off in Properties. There is no automatic import of old formats.
 
 ## 1. Principles
 
-- **Off by default.** No vertex reads or writes knowledge without explicit configuration.
+- **On by default.** New projects start in the **Consult and Decide** scenario; turn it off in
+  File → Properties → Project → Memory. No vertex writes knowledge without `learn`.
 - **Three modes.** `off`, `consult` and `learn`, decided per vertex.
 - **Learning implies saving.** `learn` writes an episode and may propose knowledge; `consult` only reads.
 - **Derived knowledge requires a gate.** Lessons, facts/claims and playbooks go through
@@ -105,7 +106,9 @@ may create:
 
 - a **lesson proposal** (`memory_propose_lesson`) when the agent states a rule;
 - an **automatic failure proposal** when the task fails (validator rejection or `maxTurns`);
-- a **playbook candidate** when there is enough evidence of a successful sequence.
+- a **playbook candidate** when there is enough evidence of a successful sequence;
+- **facts, entities and a structured `summary`** from the tools, files and artifacts of a
+  successful run.
 
 Infrastructure failures are classified by an enumerated `errorClass` — transport/timeout, 429,
 5xx, auth/key, gateway/budget, configuration, sandbox/tool or cancellation — and do **not** create
@@ -113,6 +116,25 @@ a lesson proposal. The agent throws `AgentFailure` with that class; the generate
 class, never the exception text. `task_max_turns` is a task failure, not infrastructure. The
 proposal text is normalized before deduplication: UUIDs, timestamps and long numbers become
 placeholders, so two identical failures with different IDs produce a single proposal.
+
+### Deterministic episode extraction
+
+At the end of a `learn` run that is not an infrastructure failure, the runtime calls
+`MemoryExtractor` on the stored episode. This step uses no language model and promotes
+nothing: it only creates pending proposals.
+
+- **Task failure:** a lesson proposal `Avoid failure in <task_type>: <error>`, with `domain`,
+  `triggerError` and `lessonRule`. Confidence starts at 0.2 (0.3 with artifacts).
+- **Success:** `USES_TOOL` facts for each successful tool, tool entities
+  (`entityKind=tool`), `PRODUCES` facts for each artifact, a playbook draft with the tool
+  sequence and a structured `summary` with `taskType`, `outcome`, `tools`, `filesTouched`
+  and `artifacts`. Confidence starts at 0.7 (0.8 with artifacts).
+- Every proposal carries `episodeId`, `runId`, `nodeId` and `outcome` as evidence. The
+  extractor deduplicates identical payloads and limits the episode to 20 proposals.
+- `MemoryPlaybookCompiler` also observes the tool signature: success creates (0.6) or
+  updates (+0.1) the playbook for that signature; failure lowers the confidence of an
+  existing playbook (−0.15). Activation remains the playbook gate's decision, never the
+  extractor's.
 
 ### Artifact validation
 
@@ -147,6 +169,45 @@ Facts also have **predicate cardinality**. Accumulation predicates — `USES`, `
 accept multiple active objects. Functional and unknown predicates are single-valued: promoting a
 new value ends the previous one (`superseded`, with history) instead of leaving two active values.
 The contradiction detector ignores multi-valued predicates.
+
+### Consolidation, decay and `dormant`
+
+Consolidation is a maintenance pass, not a search operation. It is **opt-in**:
+`memory.consolidationMode` accepts `off` (default), `idle` (after
+`consolidationIdleSeconds`, default 300 s without activity) and `after_episodes` (after
+`consolidationEpisodeThreshold`, default 20 episodes). The
+`arestrix-cli memory consolidate --project .` command runs the same pass on demand.
+
+The pass is deterministic and **does not delete knowledge**: it demotes items to
+`candidate`, `superseded` or `dormant`, preserves evidence and writes an audit record. It:
+
+1. **Expires facts** whose `validTo` has passed: the fact becomes `superseded`, with history.
+2. **Deduplicates lessons** in the same domain with equal normalized text or token
+   similarity ≥ `nearDuplicateSimilarity` (default 0.9). The winner has the highest
+   confidence (oldest on a tie); the others become `superseded`, with merged evidence. When
+   the objects differ, the duplicate name becomes an alias of the canonical one and a
+   `SUPERSEDES` edge is recorded.
+3. **Deduplicates facts** with the same subject, predicate, object/value and domain.
+4. **Detects contradictions** in functional predicates with overlapping validity: the winner
+   stays active with confidence ×0.95; losers become `candidate` with ×0.8 and `CONTRADICTS`
+   edges. Multi-valued predicates are ignored. Lessons only conflict in the same domain and
+   same `triggerError`, with opposite polarity and similarity ≥ 0.6.
+5. **Applies decay:** facts/edges unused since they were recorded or last used for
+   `dormantAfterDays` (default 180) get `dormant_at`, reason `unused`, and confidence ×0.9.
+   Lessons and structural markers do not decay. A successful use reactivates the item and
+   adds utility; a failed use lowers utility. Dormant items are not served in the brief or
+   normal search.
+6. **Generalizes lessons:** once `generalizeMinSources` (default 3) lessons in a domain
+   exist, it creates a `Resumo: <domain>` node and `GENERALIZES` edges with confidence 0.8.
+   It is idempotent and does not replace the original lessons.
+
+The report includes `duplicates`, `contradictions`, `expired`, `dormant`, `aliases`,
+`generalizations` and `errors`. The CLI accepts `--dormant-days N`, `--no-decay`,
+`--no-dedup`, `--no-generalize`, `--no-conflicts` and `--no-expire`.
+
+With `memory.consolidationMode` other than `off`, maintenance also reindexes embeddings,
+extracts claims (when `claimExtraction` is enabled) and rebuilds facets, paths and bridges
+according to their switches. Search never runs consolidation on the read path.
 
 ## 6. Agent tools
 
@@ -344,18 +405,30 @@ when the telemetry database is unavailable.
 
 Schema v8 adds `memory_prefix_epoch`. The stable block contains only active
 lessons and playbooks, sorted by `(kind, id)` and formatted deterministically, so
-utility, traversal scores and working state cannot change its bytes. The
+utility, traversal scores and working state cannot change its bytes. With
+`memory.prefixEpochs` enabled, the stable block is built from the latest
+published epoch; additions made after that epoch stay in the dynamic block until
+the next publication. The
 `MemoryBriefInfo` carries the stable block, prefix key/identity/epoch and
 `removalSeqStart`; `briefInfoToJson` is the contract consumed by generated
-pipelines.
+pipelines. With lenses enabled, active facets are delivered as volatile lines
+with their `facetIds`; served paths keep their `pathIds` and claim ids.
 
 Before every model request, the agent calls `MemoryService::removedSince` with
 the delivered `(kind, id)` set. A matching removal rebuilds the prompt without
-the item and redacts its `[MEMO:<id>]` marker from the tool history; a `scope`
-removal clears the delivered set. The check stays enabled even when epoch
+the item and removes the whole memory line carrying its `[MEMO:<id>]` marker
+from the system prompt and tool history; a `scope` removal clears the delivered
+set. A removal that changes the published stable set also publishes a new epoch
+immediately. The check stays enabled even when epoch
 publication is disabled, so a committed removal cannot be served again. The
 epoch table records the published item set; provider and model remain trace
-data, not prefix identity.
+data, not prefix identity. `memory.prefixEpochs` accepts `enabled`,
+`cacheTtlSeconds`, `maxPending` and `minIntervalSeconds`; generated agents
+publish when the idle TTL expires or when the pending-addition threshold is
+reached after the minimum interval. Removals publish immediately. A skill or
+template change produces a new `prefix_identity` in the trace without advancing
+the epoch when the published content hash is unchanged; the prefix step records
+the identity, epoch and `delivered_ids_source`.
 
 ### Lenses and facets
 
@@ -382,6 +455,86 @@ inputs (`minDistinctInputs`, default 3).
 Utility uses the Beta mean with a prior (`(successes + prior) / (successes +
 failures + 2·prior)`) and optional time decay (`mu`). The prior prevents a single
 success from reaching 1.0; out-of-order traces never produce negative decay.
+The telemetry credit ledger records each validator verdict as a `citation`
+event split across the distinct cited items, or as `presence_low_res` across the
+delivered items when nothing was cited. Events are idempotent and update
+`memory_item_utility` in the same transaction; the item key resolves edges
+through `claim_key`. With `memory.utility.source='ledger'`, hybrid and
+lexical-only recall multiply each candidate score by its ledger utility; `edge`
+is the default and keeps the previous ranking. Legacy edge/playbook counters are imported once as
+`legacy_seed`, and the aggregate can be rebuilt from events with
+`memory utility status|seed|rebuild|rekey`. When a later backfill computes a
+`claim_key`, `rekey` moves the old `edge:<id>` events to that key, merges
+duplicate unique events and rebuilds the aggregate. Credit per origin and item/class is capped
+inside `originWindowDays`; excess events keep a zero delta with `capped=1`.
+If a telemetry write fails, credit events are appended to
+`credit-outbox.jsonl` and drained on the next validation.
+
+When a rejected task has an ablation audit, the observed baseline, no-memory
+and one-item-removed arms decide the outcome. An item is decisive when removing
+it flips the verdict in the majority of repetitions; the failure is then
+reversed from the cited items and assigned to the decisive one. Infrastructure
+failures and unstable repetitions keep the audit inconclusive. Reviews of
+validator approvals are stored in telemetry, and the estimated divergence uses
+a 95% Wilson interval; `memory.creditAudit.enabled` keeps the current automatic
+promotion until the configured minimum number of reviews is reached. Task
+snapshots are also telemetry-only and are rejected above `maxSnapshotBytes`.
+`memory audit-credit [--status S] [--report]` lists audits, and
+`memory validator-audit [record] --validator V --trace T --verdict
+accepted|rejected` records or summarizes reviewer verdicts.
+
+The sampler walks recent rejected validations, counts delivered-but-uncited
+items as suspects, and selects a task when it has a suspect or when its stable
+hash falls below `sampleRate`. It records `no_snapshot`, `snapshot_expired`,
+`package_in_input`, `external_effects` and `validator_suspended` instead of
+auditing those tasks, and stops when `maxAuditsPerDay` or `maxTokensPerDay` is
+reached. The actual arms are produced by the registered
+`CreditAuditExecutorFn`; the memory module never talks to a provider or
+sandbox directly. `memory audit-credit --run` executes the sampler and
+`--dry-run` only lists the selected candidates. With audit enabled, each agent
+node writes its pre-brief input to `memory_task_snapshot` at the end of the run;
+episodes that used MCP or `call_agent` are marked `external_effects`.
+
+#### Audit container contract
+
+Every arm of an ablation audit gets its own ephemeral Docker container and its
+own workspace. Nothing is shared between arms: a file written by one arm is not
+visible to another, and all outputs are discarded after the verdict.
+
+| Control | Value |
+| --- | --- |
+| Image | `debian:stable-slim` by default; `ARESTRIX_SANDBOX_IMAGE` or `memory.creditAudit.containerImage` overrides it. |
+| Runtime | `docker run --rm --init`; one container per arm and repetition. |
+| Filesystem | Root filesystem read-only, `/tmp` mounted as `tmpfs`, workspace mounted read-write at `/workspace`. |
+| Workspace source | A copy of the task snapshot, or a git worktree with the saved patch applied. The memory and telemetry databases are never mounted. |
+| Network | `--network=none`. Model calls happen in the host process, never inside the container. |
+| Privileges | `--cap-drop=ALL`, `--security-opt=no-new-privileges`, user `1000:1000`, no host fallback. |
+| Limits | `containerMemoryMB` (default 512), `containerPidsLimit` (default 256) and `containerTimeoutSeconds` (default 300). |
+| Tools | `read`, `write`, `edit`, `validate_svg`, `retrieve` and `bash` (inside the container). |
+| Disabled | `memory_search`, memory write/state tools, `call_agent`, MCP servers and interaction nodes. |
+| Secrets | No provider keys, tokens or user environment variables are injected. |
+| Budget | `maxAuditsPerDay`, `maxTokensPerDay` and, when configured, the `memory-audit` gateway budget. |
+
+`creditAuditContainerPlan()` returns this contract to the registered
+`CreditAuditExecutorFn`. The default executor,
+`rt::runCreditAuditInContainers`, runs one baseline arm, one no-memory arm and
+one ablation arm per delivered item. If no single ablation flips the verdict
+and the no-memory arm approves, it runs pairwise ablations of the top
+`pairwiseTopM` suspects. It reads the arm command from
+`memory.creditAudit.containerCommand` or `ARESTRIX_AUDIT_ARM_COMMAND`, passes
+the arm description in `ARESTRIX_AUDIT_ARM_JSON`, and expects the command to
+print JSON with `ok`, optional `infra` and optional `tokens`. When
+`ARESTRIX_GATEWAY_DB` is set, the sampler reserves and reconciles tokens in a
+daily `memory-audit:<project>` budget with `hard_stop`; otherwise the local
+`maxTokensPerDay` cap applies.
+`prepareCreditAuditWorkspaces()` copies the snapshot
+workspace once per arm into
+`.arestrix/telemetry/audit-workspaces/<trace>/<arm>/workspace`, skipping
+`.arestrix`, `.git`, build output and dependency caches; `cleanup...` removes
+the tree after the audit. The runtime registers a container probe backed by
+`SandboxManager`; when Docker is unavailable, the sampler records
+`no_container` and does not fall back to the host.
+
 When a dependent claim is retracted, expires or stops being active, the path is
 suspended in the same maintenance pass. If all dependencies become valid again,
 it is reactivated; otherwise it can be retired.
@@ -411,9 +564,11 @@ stays off until the A/B result is recorded.
 
 When no path covers the query, `globalDefaults.memory.traversal` enables a
 bounded traversal from anchors resolved by alias, FTS and optional vector
-candidates. The search limits beam width, depth, expanded candidates, time and
-characters; ineligible items never enter the top-k and cycles do not repeat
-nodes. `memory_search` accepts `mode: "graph"` for this route.
+candidates. When the whole query is not an alias, the resolver tokenizes the
+prompt and tries the relevant terms before abstaining. The search limits beam
+width, depth, expanded candidates, time and characters; ineligible items never
+enter the top-k and cycles do not repeat nodes. `memory_search` accepts
+`mode: "graph"` for this route.
 
 The pack returns each item with source, validity and justification, and records
 the coverage vector in the trace: best path utility, sustained fraction,
@@ -439,10 +594,55 @@ remote tier for the whole project. The decision is written to the trace;
 automatic escalation after validator failure is not executed by the runtime yet.
 The default is `off`.
 
+### Memory gate
+
+`memory.gate` decides, before the agent loop, whether the vertex should receive
+the brief, query memory through tools, learn, or not use memory at all. It is a
+policy gate, not another reasoning agent: it returns a small typed decision and
+can only choose among pre-approved memory behaviors.
+
+```json
+"memory": {
+  "gate": {
+    "mode": "off | shadow | enforce",
+    "provider": "",
+    "model": "",
+    "maxSearches": 2,
+    "minConfidence": 0.6,
+    "fallback": "brief",
+    "maxBriefChars": 1200
+  }
+}
+```
+
+- `off` keeps the current behavior and adds no overhead.
+- `shadow` records the decision in the trace but does not change the brief or
+  the tools.
+- `enforce` applies the decision: `none` removes the brief and memory tools,
+  `brief` keeps the brief and removes every memory tool, `search` keeps the
+  brief and `memory_search` with a cap, and `learn` preserves lesson proposals.
+- With `provider`/`model` empty the decision is deterministic (lexical overlap
+  plus explicit memory cues). When both are set, a model refines the decision;
+  switching Jev to a local or hosted model is configuration only.
+- `provider: "jev"` uses the native System One adapter (`POST /v1/systemone`,
+  one Choice question, `jev-latest` by default, `JEV_API_KEY`); the real Jev API
+  is typed and is not `/chat/completions`-compatible.
+- `memory.localOnly` skips the model unless `provider` is `local`, so memory
+  text is not sent to a remote gate.
+- If the validator requires a value that exists in the brief, a `none` decision
+  is promoted to `brief`: the gate cannot cause a validation failure by
+  discarding the only source of that value.
+
+The decision is written as a `memory_gate` trace step with mode, decision,
+reason, confidence, latency, source (`off`, `deterministic`, `model` or
+`fallback`), cache hit and the gate provider/model.
+
 ### Retrieval traces
 
 Every knowledge write bumps `knowledge_version` in the same transaction; reads
-and telemetry do not. Every memory-enabled vertex execution records a
+and telemetry do not. Usage-only updates (utility, success/failure counters,
+`last_used`, path statistics) no longer bump it, while `status` and
+`dormant_at` still do. Every memory-enabled vertex execution records a
 `memory_trace` with the version consulted, the brief and searches, candidates
 with lexical/vector/fused scores, position and delivered status, plus the items
 actually used. The trace closes with the episode and is idempotent by
@@ -469,8 +669,10 @@ The reproducible evaluation compares lexical, hybrid fallback, facets +
 traversal, paths + serving and routing in `shadow`, always over the same frozen
 knowledge and budget. The report records tokens, calls, brief, hits and
 fingerprints. No experimental switch becomes enabled by default: `pathServing`,
-`traversal`, `routing.mode` and `bridges` remain `off` until a real-data
-measurement shows a justified gain and cost.
+`traversal`, `routing.mode` and `bridges` remain `off`. The curated corpus, the
+corpus derived from the 14 examples and the real binary-routing A/B are complete,
+but a real customer measurement is still needed to justify enabling them by
+default.
 
 ## 8.2 Real-provider validation
 
@@ -492,10 +694,17 @@ receives a long manual in the prompt; the other receives a short prompt and the
 same truth from memory. Both answered `ORION-42`. The context arm used 24,718
 prompt tokens; the memory arm used 3,228, an 87% reduction.
 
+**Real embeddings** (`scripts/memory_embeddings_eval.py`): EmbeddingGemma 2 and
+Qwen3-Embedding-4B were measured on a local endpoint with 16 documents and 16
+queries. EmbeddingGemma 2 reached recall@1 0.875 and 134 ms p50; Qwen3 at 768
+reached 0.813 and 8.5 s on CPU. Both passed `embeddings test` and 4/4
+reindexing. Report:
+[`memory-embeddings-live.md`](../quality/memory-embeddings-live.md).
+
 Memory reduces the **static** context a project must send. Context compaction now
 also reduces the **conversation history** of one long run, but the switch remains
-off by default until broader real-data measurement. The remaining work is tracked
-in [memory-pending.md](memory-pending.md).
+off by default until broader measurement. The remaining work is tracked in the
+[roadmap](roadmap.md).
 
 ## 9. Retention, security and scope
 
@@ -581,6 +790,7 @@ sources/passages, claims, lenses/facets, paths, path serving, traversal, routing
 switches remain opt-in and off by default; the final evaluation is recorded in
 `tests/fixtures/memory-eval-v1-report.json`.
 
-Validation with real providers and multi-process coordination are operational pending items. The A/B
-harness is implemented in `memory ab run` and runs with the simulated provider in the e2e. See
-[`pending.md`](pending.md).
+Real embedding validation is complete on a local endpoint; a production endpoint,
+customer data and multi-process coordination are still pending. The A/B harness
+is implemented in `memory ab run` and runs with the simulated provider in the
+e2e. See the [roadmap](roadmap.md).
