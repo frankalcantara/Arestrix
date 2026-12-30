@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "ruleSetVersion": "3",
-  "policyVersion": "1e6531462c1afc8afa0220d2f5840fa36cb0853ebed7e0f373bd6c0afa39921f",
-  "reviewedAt": "2026-11-10",
+  "ruleSetVersion": "4",
+  "policyVersion": "9aae97313daf2fd702d413fe69dabd4204866e27120f5d69197387fe1002cc11",
+  "reviewedAt": "2026-12-30",
   "reviewedBy": "Arestrix maintainers",
   "reviewProcess": "docs/quality/skill-reference-review.md",
   "guardSkill": {
     "path": ".agents/skills/arestrix-skill-guard/SKILL.md",
-    "sha256": "637288356da22602c05ec9e160b4aa8ba9a940359673d4d28bcee421c6bbf2d2"
+    "sha256": "68a5b01d2eeeb95635ca9c071c18c5eea28138952461712fac4bb6ffa83b309c"
   },
   "ruleSources": [
     {
@@ -25,26 +25,26 @@
       "role": "static-evidence",
       "repo": "https://github.com/NVIDIA/SkillSpector",
       "path": "third_party/SkillSpector",
-      "commit": "e48d771a26f7398b36256ceb8d8f94adce3d5c44",
-      "tree": "9dad2b507a5502f55a2c361c37d6e20cffa4fc19",
-      "version": "v2.12.0-1542-ge48d771a",
+      "commit": "ce87116417b034365eca9e9b06a1ba6d185d35b0",
+      "tree": "6d16997aca930267539c7d3c5fb6eccd256faf45",
+      "version": "v2.14.0-286-gce871164",
       "license": "Apache-2.0",
       "skillPath": "skills/skill-inspector/SKILL.md",
-      "skillSha256": "1acc220016936ba68f7b9083c19575a8866c9cf74c251d689285a0d9fbe2a067",
-      "reviewedAt": "2026-11-10"
+      "skillSha256": "1b5262922244961cac999d4d4368a81f0809a4487940738d92476b8e790ed4d9",
+      "reviewedAt": "2026-12-30"
     },
     {
       "id": "cloudflare-security-audit",
       "role": "boundary-methodology",
       "repo": "https://github.com/cloudflare/security-audit-skill",
       "path": "third_party/security-audit-skill",
-      "commit": "c1c8a8c1471069fb0e188eeaff69b8e8db6564a8",
-      "tree": "8cd03bb3941496e441d6248aaae2429a35b93cc3",
-      "version": "c1c8a8c",
+      "commit": "ff8913ca900023b4b50b7d0db54fb9c321d7d29f",
+      "tree": "5d52e76930018cd663e3b1cbc6c4d99415bf3915",
+      "version": "ff8913c",
       "license": "MIT",
       "skillPath": "skills/security-audit/SKILL.md",
-      "skillSha256": "5e3e96a1e438d8f35fef0a1e38f02d4f00e2bdf910401b7dfe00e6779c6dac85",
-      "reviewedAt": "2026-10-25"
+      "skillSha256": "aaa50f472a339eb6ee810d9f7e6fb695f93c0c33bb426b816e2de62dc1445165",
+      "reviewedAt": "2026-12-30"
     }
   ]
 }

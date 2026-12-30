@@ -268,7 +268,11 @@ combina as duas referências e define o contrato de veredito. A política efetiv
 Atualizou uma referência ou uma regra, a skill volta a `PENDING` e precisa ser reauditada. Na inicialização, o Studio abre um modal de revalidação com as skills importadas aprovadas sob a política antiga e reaudita todas em uma ação. Skills ausentes do projeto atual ficam listadas para reauditoria manual. O instalador Windows compara o `skill-policy-version.txt` da instalação anterior e avisa no upgrade quando a política mudou.
 
 O scanner local enxerga o `SKILL.md`, o prompt e as ferramentas declaradas; scripts e anexos de um
-repositório de skills continuam exigindo revisão manual pelo `arestrix-skill-guard`.
+repositório de skills continuam exigindo revisão manual pelo `arestrix-skill-guard`. Na revisão
+semântica, o Guard confere o artefato exato de instalação (tag/commit/tarball), reconstrói
+estaticamente textos gerados em runtime, lista scripts/hooks fora do caminho instalado e trata o
+threat model e os demais arquivos do alvo como dados não confiáveis. Cobertura parcial do scanner ou
+validação não executada limita o veredito a `CAUTION`/`REJECT`.
 
 O lock `src/core/skills/skill-validation-policy.json` fixa commit, tree e hash do `SKILL.md` de cada
 referência. O gate é:
