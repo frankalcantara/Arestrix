@@ -112,7 +112,7 @@ export class ImportPiModal {
   private async getWorkingDir(): Promise<string> {
     try {
       if (typeof window !== 'undefined' && (window as any).webui && (window as any).webui.call) {
-        const dir = await (window as any).webui.call('get_working_dir');
+        const dir = await (window as any).webui.call('get_current_working_dir');
         if (dir && typeof dir === 'string') return dir.trim();
       }
     } catch (err) {
