@@ -1,7 +1,6 @@
-#include <mutex>
-#include <vector>
-#include <string>
 #include "McpRegistry.hpp"
+#include "McpErrors.hpp"
+#include "util/Json.hpp"
 #include <fstream>
 #include <iostream>
 
@@ -23,7 +22,7 @@ McpRegistry::McpRegistry() {
 void McpRegistry::initializeDefaults() {
     McpServerConfig fs;
     fs.id = "mock-filesystem";
-    fs.name = "Filesystem Explorer (MCP)";
+    fs.name = "Filesystem Explorer (MCP simulado)";
     fs.transport = McpTransportType::Stdio;
     fs.command = "mock";
     fs.args = {"--dir", "."};
@@ -33,7 +32,7 @@ void McpRegistry::initializeDefaults() {
 
     McpServerConfig fetch;
     fetch.id = "mock-fetch";
-    fetch.name = "Web & Fetch Gateway (MCP)";
+    fetch.name = "Web & Fetch Gateway (MCP simulado)";
     fetch.transport = McpTransportType::Stdio;
     fetch.command = "mock";
     fetch.args = {"--timeout", "10"};
@@ -79,18 +78,30 @@ std::vector<McpServerConfig> McpRegistry::listServers() const {
     return list;
 }
 
-nlohmann::json McpRegistry::testServer(const std::string& id) {
+taskforge::Json McpRegistry::testServer(const std::string& id) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = servers_.find(id);
     if (it == servers_.end()) {
         return {
             {"success", false},
-            {"error", "Servidor MCP '" + id + "' nao encontrado no registro"}
+            {"errorCode", mcpErrorCodeName(McpErrorCode::ServerNotFound)},
+            {"errorDetail", id},
+            {"error", mcpErrorDefaultMessage(McpErrorCode::ServerNotFound, id)}
         };
     }
 
     try {
-        auto tools = client_.listTools(it->second);
+        McpErrorInfo info;
+        auto expanded = McpClient::expandConfig(it->second);
+        auto tools = client_.listTools(expanded, 20000, &info);
+        if (tools.empty() && !info.empty()) {
+            return {
+                {"success", false},
+                {"errorCode", info.codeName()},
+                {"errorDetail", info.detail},
+                {"error", info.message}
+            };
+        }
         it->second.cachedTools = tools;
         saveToDisk();
 
@@ -101,16 +112,19 @@ nlohmann::json McpRegistry::testServer(const std::string& id) {
             {"server", it->second}
         };
     } catch (const std::exception& ex) {
+        McpErrorInfo info = McpErrorInfo::fromException(ex);
         return {
             {"success", false},
-            {"error", std::string("Falha ao comunicar com o servidor: ") + ex.what()}
+            {"errorCode", info.codeName()},
+            {"errorDetail", info.detail},
+            {"error", info.message.empty() ? (std::string("Falha ao comunicar com o servidor: ") + ex.what()) : info.message}
         };
     }
 }
 
 McpCallResult McpRegistry::callTool(const std::string& serverId,
                                     const std::string& toolName,
-                                    const nlohmann::json& args) {
+                                    const taskforge::Json& args) {
     McpServerConfig cfg;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -118,12 +132,25 @@ McpCallResult McpRegistry::callTool(const std::string& serverId,
         if (it == servers_.end()) {
             McpCallResult res;
             res.isError = true;
-            res.errorMessage = "Servidor MCP nao encontrado: " + serverId;
+            res.errorCode = mcpErrorCodeName(McpErrorCode::ServerNotFound);
+            res.errorDetail = serverId;
+            res.errorMessage = mcpErrorDefaultMessage(McpErrorCode::ServerNotFound, serverId);
             return res;
         }
         cfg = it->second;
     }
 
+    try {
+        cfg = McpClient::expandConfig(cfg);
+    } catch (const std::exception& ex) {
+        McpCallResult res;
+        res.isError = true;
+        McpErrorInfo info = McpErrorInfo::fromException(ex);
+        res.errorCode = info.codeName();
+        res.errorDetail = info.detail;
+        res.errorMessage = info.message;
+        return res;
+    }
     return client_.callTool(cfg, toolName, args);
 }
 
@@ -157,8 +184,7 @@ bool McpRegistry::loadFromDisk(const std::string& path) {
     }
 
     try {
-        nlohmann::json j;
-        file >> j;
+        taskforge::Json j = taskforge::jsonutil::parseStream(file);
         if (j.is_array()) {
             std::lock_guard<std::mutex> lock(mutex_);
             servers_.clear();
@@ -176,7 +202,7 @@ bool McpRegistry::loadFromDisk(const std::string& path) {
 
 bool McpRegistry::saveToDisk(const std::string& path) const {
     try {
-        nlohmann::json j = nlohmann::json::array();
+        taskforge::Json j = taskforge::Json::array();
         for (const auto& pair : servers_) {
             j.push_back(pair.second);
         }

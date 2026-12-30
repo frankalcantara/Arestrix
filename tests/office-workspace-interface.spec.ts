@@ -225,4 +225,217 @@ describe('Área Útil do Grafo: Padrão Microsoft Office / Visio Fluent UI', () 
       (globalThis as any).window = origWin;
     }
   });
+
+  it('deve exibir "Propriedade do Vértice" e caixa de texto explicativa da tarefa quando um vértice estiver selecionado', async () => {
+    const origDoc = (globalThis as any).document;
+    const origWin = (globalThis as any).window;
+
+    const createMockElement = (tag: string) => {
+      const el: any = {
+        tagName: tag.toUpperCase(),
+        className: '',
+        style: {},
+        children: [] as any[],
+        _html: '',
+        set innerHTML(val: string) { this._html = val; },
+        get innerHTML() { return this._html; },
+        querySelector: (sel: string) => {
+          const mockEl: any = {
+            tagName: 'DIV',
+            value: '',
+            textContent: '',
+            style: {},
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            classList: { add: () => {}, remove: () => {}, contains: () => false }
+          };
+          if (sel === '.office-tp-title') {
+            const m = el._html.match(/<span class="office-tp-title">([^<]+)<\/span>/);
+            mockEl.textContent = m ? m[1] : '';
+            return mockEl;
+          }
+          if (sel === '#node-task-explanation-p' || sel === '.office-task-desc-box p') {
+            const m = el._html.match(/<p style="[^"]*" id="node-task-explanation-p">\s*([^<]+)\s*<\/p>/);
+            mockEl.textContent = m ? m[1].trim() : '';
+            return mockEl;
+          }
+          if (sel === '#node-label') {
+            const m = el._html.match(/id="node-label"[^>]*value="([^"]*)"/);
+            mockEl.value = m ? m[1] : '';
+            return mockEl;
+          }
+          return mockEl;
+        },
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        classList: { add: () => {}, remove: () => {}, contains: () => false },
+        appendChild: (child: any) => { el.children.push(child); return child; },
+        insertBefore: (child: any) => { el.children.push(child); return child; }
+      };
+      return el;
+    };
+
+    (globalThis as any).document = {
+      createElement: createMockElement,
+      body: { style: {} }
+    };
+    (globalThis as any).window = {
+      innerWidth: 1920,
+      innerHeight: 1080,
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+
+    try {
+      const { Inspector } = await import('../src/ui/Inspector.ts');
+      const { Graph } = await import('../src/core/Graph.ts');
+      const { EventBus } = await import('../src/core/EventBus.ts');
+
+      const parent = createMockElement('div');
+      const bus = new EventBus();
+      const graph = new Graph(bus);
+
+      const inspector = new Inspector(parent, graph, bus);
+
+      // Cria e seleciona um nó
+      const node = graph.buildNode('node_1', 'Vértice de Teste', 'static', 0, 0);
+      graph.addNode(node);
+
+      bus.emit('node:selected', node);
+
+      const containerHtml = (inspector as any).container.innerHTML;
+
+      // 1. Título deve ser estritamente "Propriedade do Vértice"
+      expect(containerHtml).toContain('Propriedade do Vértice');
+      expect(containerHtml).not.toContain('Propriedades da Forma');
+
+      // 2. Rótulo deve ser "Rótulo / Nome do Vértice"
+      expect(containerHtml).toContain('Rótulo / Nome do Vértice');
+
+      // 3. Deve conter a caixa de texto com o parágrafo explicativo da tarefa
+      expect(containerHtml).toContain('office-task-desc-box');
+      expect(containerHtml).toContain('id="node-task-explanation-p"');
+      expect(containerHtml).toContain('Tarefa estática determinística do Taskflow (tf::Task)');
+
+      // 4. Teste de troca para fork
+      const explanationFork = (inspector as any).getTaskTypeExplanation('fork');
+      expect(explanationFork).toContain('Despachante concorrente');
+
+      // 5. Teste de troca para join
+      const explanationJoin = (inspector as any).getTaskTypeExplanation('join');
+      expect(explanationJoin).toContain('Barreira de sincronização');
+    } finally {
+      (globalThis as any).document = origDoc;
+      (globalThis as any).window = origWin;
+    }
+  });
 });
+
+describe('Inspetor: vértice switch sem código', () => {
+  const mount = async () => {
+    const origDoc = (globalThis as any).document;
+    const origWin = (globalThis as any).window;
+    const createMockElement = (tag: string) => {
+      const el: any = {
+        tagName: tag.toUpperCase(), className: '', style: {}, children: [] as any[], _html: '',
+        set innerHTML(val: string) { this._html = val; },
+        get innerHTML() { return this._html; },
+        querySelector: () => ({ tagName: 'DIV', value: '', textContent: '', style: {}, addEventListener: () => {},
+                                removeEventListener: () => {}, classList: { add: () => {}, remove: () => {}, contains: () => false } }),
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        classList: { add: () => {}, remove: () => {}, contains: () => false },
+        appendChild: (c: any) => { el.children.push(c); return c; },
+        insertBefore: (c: any) => { el.children.push(c); return c; }
+      };
+      return el;
+    };
+    (globalThis as any).document = { createElement: createMockElement, body: { style: {} } };
+    (globalThis as any).window = { innerWidth: 1920, innerHeight: 1080, addEventListener: () => {}, removeEventListener: () => {} };
+    const { Inspector } = await import('../src/ui/Inspector.ts');
+    const { Graph } = await import('../src/core/Graph.ts');
+    const { EventBus } = await import('../src/core/EventBus.ts');
+    const bus = new EventBus();
+    const graph = new Graph(bus);
+    const inspector = new Inspector(createMockElement('div') as any, graph, bus);
+    return { inspector, graph, bus, restore: () => { (globalThis as any).document = origDoc; (globalThis as any).window = origWin; } };
+  };
+
+  it('novo switch mostra os três modos, com "modelo de IA" marcado, os casos e a origem do texto', async () => {
+    const { inspector, graph, bus, restore } = await mount();
+    try {
+      const node = graph.buildNode('sw1', 'Triagem', 'switch', 0, 0);
+      graph.addNode(node);
+      bus.emit('node:selected', node);
+      const html = (inspector as any).container.innerHTML as string;
+
+      expect(node.switchSettings?.mode).toBe('model');
+      expect(html).toContain('Como este vértice escolhe o caminho');
+      expect(html).toContain('value="model" checked');
+      expect(html).toContain('value="rules"');
+      expect(html).toContain('value="code"');
+      expect(html).toContain('id="btn-switch-add-case"');           // editor de casos na aba Geral
+      expect(html).toContain('id="switch-source-kind"');
+      expect(html).toContain('id="btn-switch-model"');              // atalho para escolher o modelo
+      expect(html).toContain('id="switch-instruction"');
+    } finally { restore(); }
+  });
+
+  it('switch antigo (sem configuração) segue no modo código; o modo palavras mostra um campo por caso', async () => {
+    const { inspector, graph, bus, restore } = await mount();
+    try {
+      const legacy = graph.buildNode('sw2', 'Antigo', 'switch', 0, 0);
+      delete (legacy as any).switchSettings;
+      graph.addNode(legacy);
+      bus.emit('node:selected', legacy);
+      let html = (inspector as any).container.innerHTML as string;
+      expect(html).toContain('value="code" checked');
+      expect(html).not.toContain('id="switch-instruction"');
+
+      const rules = graph.buildNode('sw3', 'Regras', 'switch', 0, 0);
+      rules.switchSettings = { mode: 'rules', source: { kind: 'file', path: 'relatorio.txt' }, rules: { sw3_out_0: 'urgente' } };
+      graph.addNode(rules);
+      bus.emit('node:selected', rules);
+      html = (inspector as any).container.innerHTML as string;
+      expect(html).toContain('value="rules" checked');
+      expect(html.match(/class="form-input switch-rule"/g)?.length).toBe(2);     // case 1 e case 2 (o default não tem palavras)
+      expect(html).toContain('value="urgente"');
+      expect(html).toContain('value="relatorio.txt"');
+    } finally { restore(); }
+  });
+
+  it('redimensionamento vertical/horizontal não altera a escala de zoom da câmera ortográfica', () => {
+    const width = 1000;
+    const height = 800;
+    const camera = new THREE.OrthographicCamera(-width / 2, width / 2, height / 2, -height / 2, 0.1, 2000);
+    camera.position.set(0, 0, 1000);
+    camera.zoom = 1.0;
+
+    const fakeDom = {
+      getBoundingClientRect: () => ({ left: 0, top: 0, width, height }),
+      addEventListener: () => {},
+      clientWidth: width,
+      clientHeight: height,
+      style: {}
+    } as any;
+
+    const controller = new CameraController(camera, fakeDom, height);
+    expect(controller.getZoom()).toBe(1.0);
+
+    // Simula redimensionamento vertical (painel inferior arrastado para cima de 800px para 450px)
+    const newHeight = 450;
+    camera.top = newHeight / 2;
+    camera.bottom = -newHeight / 2;
+    camera.updateProjectionMatrix();
+    controller.setFrustumSize(newHeight);
+
+    // O zoom deve permanecer rigorosamente 1.0 (sem distorção de escala)
+    expect(controller.getZoom()).toBe(1.0);
+
+    // A conversão mundo para tela de um cartão de 340px continua medindo exatamente 340px na tela
+    const p1 = controller.worldToScreen(new THREE.Vector3(0, 0, 0));
+    const p2 = controller.worldToScreen(new THREE.Vector3(340, 0, 0));
+    expect(Math.round(p2.x - p1.x)).toBe(340);
+  });
+});
+

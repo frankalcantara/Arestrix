@@ -1,16 +1,89 @@
 import { EventBus, globalEventBus } from './EventBus.ts';
-import { IProjectManifest, IRecentProjectItem } from './types.ts';
+import {
+  IProjectManifest,
+  IRecentProjectItem,
+  IGraphSchema,
+  IOpenableListing,
+  IFilePickFilter,
+  IOpenOptions,
+  IOpenResult
+} from './types.ts';
 import { Graph } from './Graph.ts';
+import { hashProjectName } from './hash.ts';
+import { baseName, dirName } from './paths.ts';
+
+const PROJECT_MANIFEST_NAMES = ['arestrix.project.json', 'taskforge.project.json'];
+
+export type OpenedFileContent =
+  | { type: 'manifest' }
+  | { type: 'graph'; schema: IGraphSchema }
+  | { type: 'unknown' };
+
+// Identifica pelo conteudo o que um arquivo JSON escolhido na tela Abrir contem.
+export async function classifyOpenedFile(bytes: Uint8Array): Promise<OpenedFileContent> {
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(bytes));
+    if (parsed && typeof parsed.projectId === 'string' && Array.isArray(parsed.pipelines)) return { type: 'manifest' };
+    if (parsed && Array.isArray(parsed.nodes)) return { type: 'graph', schema: parsed };
+  } catch (_) {}
+  return { type: 'unknown' };
+}
+
+// Utilitários Base64 usados pela ponte de arquivos do WebUI.
+export function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const nodeBuf = (globalThis as any).Buffer;
+  if (nodeBuf && typeof nodeBuf.from === 'function') {
+    return nodeBuf.from(bytes).toString('base64');
+  }
+  let binary = '';
+  const len = bytes.byteLength;
+  for (let i = 0; i < len; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+export function base64ToUint8Array(base64: string): Uint8Array {
+  const nodeBuf = (globalThis as any).Buffer;
+  if (nodeBuf && typeof nodeBuf.from === 'function') {
+    return new Uint8Array(nodeBuf.from(base64, 'base64'));
+  }
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
 
 export class ProjectManager {
   private static instance: ProjectManager;
   private bus: EventBus;
   private currentProject: IProjectManifest;
   private recentProjects: IRecentProjectItem[] = [];
+  private pipelineStorage: Map<string, string> = new Map();
+  private isInitialized = false;
+  private initPromise: Promise<void> | null = null;
 
   private constructor(bus: EventBus = globalEventBus) {
     this.bus = bus;
     this.currentProject = this.createDefaultManifest();
+    this.loadFromLocalStorageSync();
+  }
+
+  private loadFromLocalStorageSync(): void {
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const stored = localStorage.getItem('arestrix_recent_projects');
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            this.recentProjects = parsed;
+          }
+        }
+      } catch (_) {}
+    }
   }
 
   public static getInstance(bus: EventBus = globalEventBus): ProjectManager {
@@ -18,6 +91,10 @@ export class ProjectManager {
       ProjectManager.instance = new ProjectManager(bus);
     }
     return ProjectManager.instance;
+  }
+
+  public static resetInstance(): void {
+    ProjectManager.instance = undefined as any;
   }
 
   public createDefaultManifest(): IProjectManifest {
@@ -30,6 +107,7 @@ export class ProjectManager {
       createdAt: now,
       updatedAt: now,
       rootPath: '.',
+      outputDir: 'Output',
       pipelines: [
         {
           id: 'main',
@@ -43,7 +121,55 @@ export class ProjectManager {
         type: 'sqlite',
         filePath: 'storage/database.sqlite'
       },
-      environment: {}
+      environment: {},
+      git: {
+        enabled: false,
+        provider: 'github',
+        serverUrl: 'https://github.com',
+        username: '',
+        repositoryName: '',
+        remoteUrl: '',
+        isPrivate: true,
+        autoCommitOnRun: true,
+        autoCommitOnShutdown: true,
+        timedPushEnabled: true,
+        timedPushIntervalMinutes: 10
+      },
+      runner: {
+        enabled: true,
+        title: 'Workspace Padrão - Runner',
+        description: 'Executável do pipeline',
+        version: '1.0.0',
+        outputDir: 'dist/runner',
+        outputName: 'pipeline_runner.exe',
+        autoStart: false,
+        defaultTab: 'progress',
+        allowRestart: true,
+        parameters: [],
+        signature: {
+          enabled: false,
+          algorithm: 'ed25519',
+          keyId: 'corp-signing-key-1',
+          requiredForExecution: false,
+          issuer: 'Arestrix Enterprise Security'
+        },
+        vault: {
+          provider: 'windows-credential-vault',
+          azureKeyVaultUrl: '',
+          azureAuthMethod: 'managed-identity',
+          secretPrefix: 'Arestrix_',
+          fallbackToEnvironment: true,
+          autoPurgeMemory: true
+        },
+        packaging: {
+          format: 'standalone-folder',
+          appId: 'Arestrix.Company.PipelineRunner',
+          publisher: 'CN=Corporate, O=Enterprise, C=BR',
+          silentInstallArgs: '/qn ALLUSERS=1',
+          createDesktopShortcut: true,
+          createStartMenuShortcut: true
+        }
+      }
     };
   }
 
@@ -51,33 +177,140 @@ export class ProjectManager {
     return { ...this.currentProject };
   }
 
-  public async init(): Promise<void> {
+  public getProjectOutputDir(): string {
+    return this.currentProject?.outputDir?.trim() || 'Output';
+  }
+
+  private getGlobalScope(): any {
+    if (typeof window !== 'undefined' && (window as any).webui) return window;
+    if (typeof globalThis !== 'undefined' && (globalThis as any).webui) return globalThis;
+    if (typeof window !== 'undefined') return window;
+    if (typeof globalThis !== 'undefined') return globalThis;
+    return null;
+  }
+
+  public isWebUIEnvironment(): boolean {
+    const glob = this.getGlobalScope();
+    if (!glob) return false;
+    const hasWebuiGlobal = Boolean(glob.webui);
+    const hasScriptTag = typeof document !== 'undefined' && Boolean(document.querySelector?.('script[src*="webui"]'));
+    return hasWebuiGlobal || hasScriptTag;
+  }
+
+  public async init(forceRefresh = false): Promise<void> {
+    if (this.initPromise) {
+      return this.initPromise;
+    }
+    if (this.isInitialized && !forceRefresh) {
+      return;
+    }
+
+    this.initPromise = this.performInit();
     try {
-      if (typeof window !== 'undefined' && (window as any).webui && (window as any).webui.call) {
-        const rawProj = await (window as any).webui.call('get_current_project');
-        if (rawProj) {
-          this.currentProject = JSON.parse(rawProj);
-        }
-        const rawRecents = await (window as any).webui.call('list_recent_projects');
-        if (rawRecents) {
-          this.recentProjects = JSON.parse(rawRecents);
+      await this.initPromise;
+    } finally {
+      this.initPromise = null;
+    }
+  }
+
+  private async performInit(): Promise<void> {
+    if (!this.isWebUIEnvironment()) {
+      if (this.recentProjects.length === 0 && typeof localStorage !== 'undefined') {
+        this.loadFromLocalStorageSync();
+      }
+      this.isInitialized = true;
+      return;
+    }
+
+    let loadedFromWebUI = false;
+    const maxAttempts = 30; // 30 * 50ms = até 1.5s aguardando handshake inicial do WebUI
+    const intervalMs = 50;
+    const glob = this.getGlobalScope();
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const webui = glob ? glob.webui : null;
+      if (webui && typeof webui.call === 'function') {
+        try {
+          const rawRecents = await webui.call('list_recent_projects');
+          if (rawRecents !== undefined) {
+            try {
+              const parsed = typeof rawRecents === 'string' ? JSON.parse(rawRecents) : rawRecents;
+              if (Array.isArray(parsed) && parsed.length > 0) {
+                this.recentProjects = parsed;
+              }
+            } catch (err) {
+              console.warn('[ProjectManager] Erro ao parsear lista de projetos recentes:', err);
+            }
+
+            try {
+              const rawProj = await webui.call('get_current_project');
+              if (rawProj) {
+                const parsedProj = typeof rawProj === 'string' ? JSON.parse(rawProj) : rawProj;
+                if (parsedProj && parsedProj.projectId) {
+                  this.currentProject = parsedProj;
+                }
+              }
+            } catch (err) {
+              console.warn('[ProjectManager] Erro ao obter projeto atual via WebUI:', err);
+            }
+
+            loadedFromWebUI = true;
+            break;
+          }
+        } catch (_) {
+          // Erro esperado enquanto handshake WebSocket ainda está conectando ("WebSocket is not connected")
         }
       }
-    } catch (e) {
-      console.warn('[ProjectManager] Usando modo em memória local:', e);
+      await new Promise(resolve => setTimeout(resolve, intervalMs));
     }
+
+    if (!loadedFromWebUI && this.recentProjects.length === 0 && typeof localStorage !== 'undefined') {
+      this.loadFromLocalStorageSync();
+    }
+
+    this.isInitialized = true;
+    this.bus.emit('project:recents-updated', this.recentProjects);
+    this.bus.emit('project:changed', this.currentProject);
+  }
+
+  public async getDefaultWorkspaceDirectory(): Promise<string> {
+    // 1. Tenta recuperar pasta corrente de execução onde o Arestrix foi aberto via C++ WebUI
+    try {
+      if (typeof window !== 'undefined' && (window as any).webui && (window as any).webui.call) {
+        const cwd = await (window as any).webui.call('get_current_working_dir');
+        if (cwd && cwd.trim()) {
+          return cwd.trim();
+        }
+      }
+    } catch (_) {}
+
+    // 2. Se houver projeto salvo no histórico recente, utiliza o diretório dele
+    if (this.recentProjects && this.recentProjects.length > 0 && this.recentProjects[0].rootPath) {
+      return this.recentProjects[0].rootPath;
+    }
+
+    // 3. Fallback para rootPath do projeto ativo se diferente de default '.'
+    if (this.currentProject && this.currentProject.rootPath && this.currentProject.rootPath !== '.') {
+      return this.currentProject.rootPath;
+    }
+
+    return '.';
   }
 
   public async createProject(manifest: Partial<IProjectManifest>, graph?: Graph): Promise<boolean> {
     const now = new Date().toISOString();
+    const projectName = manifest.name || 'Novo Projeto';
+    const projectId = manifest.projectId || hashProjectName(projectName);
+    const defaultRootPath = `./projects/${projectName}`;
     const fullManifest: IProjectManifest = {
-      projectId: manifest.projectId || `proj_${Date.now()}`,
-      name: manifest.name || 'Novo Projeto',
+      projectId,
+      name: projectName,
       version: manifest.version || '1.0.0',
       description: manifest.description || '',
       createdAt: now,
       updatedAt: now,
-      rootPath: manifest.rootPath || `./projects/${manifest.projectId || 'projeto'}`,
+      rootPath: manifest.rootPath || defaultRootPath,
+      outputDir: manifest.outputDir || 'Output',
       pipelines: manifest.pipelines && manifest.pipelines.length > 0 ? manifest.pipelines : [
         {
           id: 'main',
@@ -111,7 +344,9 @@ export class ProjectManager {
     });
 
     if (graph) {
+      graph.clear();
       this.syncWithGraph(graph);
+      await this.savePipeline(graph);
     }
 
     this.bus.emit('project:created', this.currentProject);
@@ -121,8 +356,11 @@ export class ProjectManager {
 
   public async loadProject(pathOrDir: string, graph?: Graph): Promise<boolean> {
     try {
+      const existing = this.recentProjects.find(r => r.projectId === pathOrDir || r.rootPath === pathOrDir || r.manifestPath === pathOrDir);
+      const effectivePath = existing ? (existing.rootPath || existing.manifestPath) : pathOrDir;
+
       if (typeof window !== 'undefined' && (window as any).webui && (window as any).webui.call) {
-        const ok = await (window as any).webui.call('load_project', pathOrDir);
+        const ok = await (window as any).webui.call('load_project', effectivePath);
         if (ok) {
           const raw = await (window as any).webui.call('get_current_project');
           if (raw) {
@@ -133,7 +371,6 @@ export class ProjectManager {
         }
       } else {
         // Fallback local se rodando em testes
-        const existing = this.recentProjects.find(r => r.rootPath === pathOrDir || r.manifestPath === pathOrDir);
         if (existing) {
           this.currentProject = {
             ...this.createDefaultManifest(),
@@ -161,6 +398,7 @@ export class ProjectManager {
 
       if (graph) {
         this.syncWithGraph(graph);
+        await this.loadPipeline(graph);
       }
 
       this.bus.emit('project:loaded', this.currentProject);
@@ -187,8 +425,144 @@ export class ProjectManager {
     return true;
   }
 
-  public async saveProject(_graph?: Graph): Promise<boolean> {
-    return this.saveCurrentProject();
+  public async saveProject(graph?: Graph): Promise<boolean> {
+    const ok = await this.saveCurrentProject();
+    if (graph) {
+      await this.savePipeline(graph);
+    }
+    return ok;
+  }
+
+  public async deleteProject(projectIdOrPath: string, deleteFiles: boolean = true, graph?: Graph): Promise<boolean> {
+    const target = this.recentProjects.find(
+      r => r.projectId === projectIdOrPath || r.rootPath === projectIdOrPath || r.manifestPath === projectIdOrPath
+    );
+    const pId = target ? target.projectId : projectIdOrPath;
+    const pRoot = target ? target.rootPath : (projectIdOrPath !== pId ? projectIdOrPath : '');
+
+    // 1. Remove da lista de projetos recentes
+    this.recentProjects = this.recentProjects.filter(
+      r => r.projectId !== pId && r.rootPath !== pRoot && r.manifestPath !== projectIdOrPath
+    );
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem('arestrix_recent_projects', JSON.stringify(this.recentProjects));
+        localStorage.removeItem(`arestrix_pipeline_${pId}`);
+      } catch (_) {}
+    }
+    this.pipelineStorage.delete(pId);
+
+    // 2. Notifica backend C++ via WebUI se disponível
+    try {
+      if (typeof window !== 'undefined' && (window as any).webui && (window as any).webui.call) {
+        await (window as any).webui.call('delete_project', JSON.stringify({
+          projectId: pId,
+          rootPath: pRoot,
+          deleteFiles
+        }));
+      }
+    } catch (e) {
+      console.warn('[ProjectManager] Erro ao comunicar delete_project:', e);
+    }
+
+    // 3. Se era o projeto ativo, reseta para o manifest padrão e limpa grafo
+    const isActive = this.currentProject.projectId === pId || (pRoot && this.currentProject.rootPath === pRoot);
+    if (isActive) {
+      this.currentProject = this.createDefaultManifest();
+      if (graph) {
+        graph.clear();
+        this.syncWithGraph(graph);
+      }
+      this.bus.emit('project:changed', this.currentProject);
+    }
+
+    this.bus.emit('project:recents-updated', this.recentProjects);
+    this.bus.emit('project:deleted', { projectId: pId, rootPath: pRoot });
+    return true;
+  }
+
+  public async savePipeline(graph: Graph): Promise<boolean> {
+    try {
+      // Sempre grava o grafo raiz com os subgrafos integrados: dentro de um subfluxo, toJSON() devolveria
+      // so o grafo filho e o autosave sobrescreveria o pipeline principal.
+      const schema = graph.getRootSchema();
+      const jsonStr = JSON.stringify(schema, null, 2);
+      this.pipelineStorage.set(this.currentProject.projectId, jsonStr);
+      if (typeof window !== 'undefined' && (window as any).webui && (window as any).webui.call) {
+        await (window as any).webui.call('save_pipeline', jsonStr);
+      }
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(`arestrix_pipeline_${this.currentProject.projectId}`, jsonStr);
+        } catch (_) {}
+      }
+      return true;
+    } catch (e) {
+      console.warn('[ProjectManager] Falha ao salvar pipeline:', e);
+      return false;
+    }
+  }
+
+  public async loadPipeline(graph: Graph, pipelineFile?: string): Promise<boolean> {
+    try {
+      if (pipelineFile && pipelineFile.replace(/\\/g, '/') !== 'pipelines/main.json') {
+        const cleanRel = pipelineFile.replace(/\\/g, '/').replace(/^\/+/, '');
+        const root = (this.currentProject.rootPath || '.').replace(/\\/g, '/').replace(/\/$/, '');
+        const fullPath = pipelineFile.includes(':') || pipelineFile.startsWith('/')
+          ? pipelineFile.replace(/\\/g, '/')
+          : `${root}/${cleanRel}`;
+        const bytes = await this.readDiskFile(fullPath);
+        if (bytes) {
+          const decoded = new TextDecoder().decode(bytes);
+          const schema = JSON.parse(decoded);
+          if (schema && Array.isArray(schema.nodes)) {
+            graph.fromJSON(schema);
+            return true;
+          }
+        }
+        const storageKey = `${this.currentProject.projectId}:${cleanRel}`;
+        const cached = this.pipelineStorage.get(storageKey)
+          || (typeof localStorage !== 'undefined' ? localStorage.getItem(`arestrix_pipeline_${storageKey}`) || '' : '');
+        if (cached && cached.trim()) {
+          const schema = JSON.parse(cached);
+          if (schema && Array.isArray(schema.nodes)) {
+            graph.fromJSON(schema);
+            return true;
+          }
+        }
+      }
+      let rawPipeline = '';
+      if (typeof window !== 'undefined' && (window as any).webui && (window as any).webui.call) {
+        rawPipeline = await (window as any).webui.call('load_pipeline');
+      }
+      if (!rawPipeline && typeof localStorage !== 'undefined') {
+        try {
+          rawPipeline = localStorage.getItem(`arestrix_pipeline_${this.currentProject.projectId}`) || '';
+        } catch (_) {}
+      }
+      if (!rawPipeline) {
+        rawPipeline = this.pipelineStorage.get(this.currentProject.projectId) || '';
+      }
+
+      if (rawPipeline && rawPipeline.trim()) {
+        const schema = JSON.parse(rawPipeline);
+        if (schema && Array.isArray(schema.nodes)) {
+          graph.fromJSON(schema);
+          return true;
+        }
+      }
+      // Se não há pipeline salvo ou estiver vazio, limpa o grafo
+      graph.clear();
+      return true;
+    } catch (e) {
+      console.warn('[ProjectManager] Falha ao carregar pipeline:', e);
+      graph.clear();
+      return false;
+    }
+  }
+
+  public hasActiveProject(): boolean {
+    return !!this.currentProject && !!this.currentProject.projectId && this.currentProject.projectId !== 'default-workspace';
   }
 
   public updateProjectMetadata(partial: Partial<IProjectManifest>, graph?: Graph): void {
@@ -225,6 +599,364 @@ export class ProjectManager {
     if (this.recentProjects.length > 15) {
       this.recentProjects = this.recentProjects.slice(0, 15);
     }
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem('arestrix_recent_projects', JSON.stringify(this.recentProjects));
+      } catch (_) {}
+    }
+    this.bus.emit('project:recents-updated', this.recentProjects);
+  }
+
+  public async saveProjectToDirectory(
+    targetDir: string,
+    folderName: string,
+    graph: Graph
+  ): Promise<{ success: boolean; rootPath: string; manifestPath: string }> {
+    const now = new Date().toISOString();
+    let cleanFolder = folderName.trim();
+    if (!cleanFolder) cleanFolder = this.currentProject.name || 'projeto';
+
+    const normalizedDir = (targetDir || '.').replace(/\\/g, '/').replace(/\/$/, '');
+    const dirBase = baseName(normalizedDir);
+    const rootPath = dirBase.toLowerCase() === cleanFolder.toLowerCase()
+      ? normalizedDir
+      : `${normalizedDir}/${cleanFolder}`;
+    const manifestPath = `${rootPath}/arestrix.project.json`;
+
+    const fullManifest: IProjectManifest = {
+      ...this.currentProject,
+      projectId: hashProjectName(cleanFolder),
+      name: cleanFolder,
+      updatedAt: now,
+      rootPath,
+      pipelines: this.currentProject.pipelines && this.currentProject.pipelines.length > 0
+        ? this.currentProject.pipelines
+        : [
+            {
+              id: 'main',
+              name: 'Pipeline Principal',
+              file: 'pipelines/main.json',
+              isPrimary: true,
+              description: 'Pipeline central do projeto'
+            }
+          ]
+    };
+
+    try {
+      const webui = this.webuiBridge();
+      if (webui) {
+        const ok = await webui.call('create_project', JSON.stringify(fullManifest));
+        if (!ok) {
+          await webui.call('save_project', JSON.stringify(fullManifest));
+        }
+      }
+    } catch (e) {
+      console.warn('[ProjectManager] Fallback local ao salvar pasta de projeto:', e);
+    }
+
+    this.currentProject = fullManifest;
+    this.syncWithGraph(graph);
+    await this.savePipeline(graph);
+
+    this.addRecentItem({
+      projectId: fullManifest.projectId,
+      name: fullManifest.name,
+      rootPath: fullManifest.rootPath,
+      manifestPath,
+      lastOpened: now
+    });
+
+    this.bus.emit('project:saved', this.currentProject);
+    this.bus.emit('project:changed', this.currentProject);
+
+    return { success: true, rootPath, manifestPath };
+  }
+
+  public async exportProjectZip(
+    graph: Graph,
+    targetDir?: string
+  ): Promise<{ ok: boolean; path?: string; error?: string }> {
+    const rootValue = (this.currentProject.rootPath || '').trim();
+    if (!rootValue || rootValue === '.') {
+      return { ok: false, error: 'Salve o projeto numa pasta antes de exportar.' };
+    }
+    const webui = this.webuiBridge();
+    if (!webui) {
+      return { ok: false, error: 'Sem backend WebUI para exportar o projeto.' };
+    }
+    const root = rootValue.replace(/\\/g, '/').replace(/\/$/, '');
+    const destination = (targetDir || dirName(root) || '.').replace(/\\/g, '/').replace(/\/$/, '') || '.';
+    await this.saveCurrentProject();
+    await this.savePipeline(graph);
+    try {
+      const raw = await webui.call('export_project_zip', JSON.stringify({
+        rootPath: root,
+        targetDir: destination,
+        projectName: this.currentProject.name
+      }));
+      const res = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (res && res.ok) {
+        return { ok: true, path: res.path || '' };
+      }
+      return { ok: false, error: res?.error || 'Falha ao exportar o projeto.' };
+    } catch (e: any) {
+      return { ok: false, error: e?.message || String(e) };
+    }
+  }
+
+  public async saveGraphToFile(
+    targetDir: string,
+    fileName: string,
+    graph: Graph
+  ): Promise<{ success: boolean; filePath: string; registeredInProject: boolean; schema: IGraphSchema }> {
+    let cleanName = fileName.trim().replace(/\.json$/i, '').trim();
+    if (!cleanName) {
+      cleanName = graph.getMetadata()?.graphName || 'pipeline';
+    }
+    const baseGraphName = cleanName;
+    const jsonFileName = `${cleanName}.json`;
+
+    const normalizedDir = (targetDir || '.').replace(/\\/g, '/').replace(/\/$/, '');
+    const fullPath = `${normalizedDir}/${jsonFileName}`;
+
+    const schema = graph.getRootSchema();
+    schema.metadata = {
+      ...(schema.metadata || { graphName: baseGraphName }),
+      graphName: baseGraphName,
+      projectId: this.currentProject.projectId
+    };
+    const jsonStr = JSON.stringify(schema, null, 2);
+
+    let savedOnDisk = false;
+    try {
+      const webui = this.webuiBridge();
+      if (webui) {
+        const ok = await webui.call('save_project_file', JSON.stringify({
+          targetPath: fullPath,
+          content: jsonStr,
+          isBase64: false
+        }));
+        savedOnDisk = Boolean(ok);
+      }
+    } catch (e) {
+      console.warn('[ProjectManager] Erro ao salvar grafo via WebUI:', e);
+    }
+
+    if (!savedOnDisk && typeof document !== 'undefined' && typeof Blob !== 'undefined') {
+      try {
+        const blob = new Blob([jsonStr], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = jsonFileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        savedOnDisk = true;
+      } catch (_) {}
+    }
+
+    this.pipelineStorage.set(fullPath, jsonStr);
+
+    let registeredInProject = false;
+    const projRoot = (this.currentProject.rootPath || '').replace(/\\/g, '/').replace(/\/$/, '');
+    if (projRoot && projRoot !== '.') {
+      const normLower = normalizedDir.toLowerCase();
+      const rootLower = projRoot.toLowerCase();
+      if (normLower === rootLower || normLower.startsWith(`${rootLower}/`)) {
+        const relDir = normLower === rootLower ? '' : normalizedDir.slice(projRoot.length + 1);
+        const relFile = relDir ? `${relDir}/${jsonFileName}` : jsonFileName;
+        const pipeId = baseGraphName.toLowerCase().replace(/[^a-z0-9_-]/g, '_') || 'pipeline';
+
+        const pipelines = Array.isArray(this.currentProject.pipelines) ? [...this.currentProject.pipelines] : [];
+        const existingIdx = pipelines.findIndex(
+          p => p.file.replace(/\\/g, '/').toLowerCase() === relFile.toLowerCase() || p.id === pipeId
+        );
+        if (existingIdx >= 0) {
+          pipelines[existingIdx] = {
+            ...pipelines[existingIdx],
+            name: baseGraphName,
+            file: relFile
+          };
+        } else {
+          pipelines.push({
+            id: pipeId,
+            name: baseGraphName,
+            file: relFile,
+            isPrimary: pipelines.length === 0,
+            description: schema.metadata?.description || ''
+          });
+        }
+        this.currentProject = {
+          ...this.currentProject,
+          pipelines,
+          updatedAt: new Date().toISOString()
+        };
+
+        const storageKey = `${this.currentProject.projectId}:${relFile}`;
+        this.pipelineStorage.set(storageKey, jsonStr);
+        if (relFile.toLowerCase() === 'pipelines/main.json') {
+          this.pipelineStorage.set(this.currentProject.projectId, jsonStr);
+        }
+        if (typeof localStorage !== 'undefined') {
+          try {
+            localStorage.setItem(`arestrix_pipeline_${storageKey}`, jsonStr);
+          } catch (_) {}
+        }
+
+        await this.saveCurrentProject();
+        registeredInProject = true;
+      }
+    }
+
+    this.bus.emit('graph:saved', { filePath: fullPath, registeredInProject, schema });
+    this.bus.emit('project:saved', this.currentProject);
+
+    return { success: true, filePath: fullPath, registeredInProject, schema };
+  }
+
+  public async listDrives(): Promise<string[]> {
+    try {
+      if (typeof window !== 'undefined' && (window as any).webui && (window as any).webui.call) {
+        const raw = await (window as any).webui.call('list_drives');
+        if (raw) {
+          const list = JSON.parse(raw);
+          if (Array.isArray(list) && list.length > 0) return list;
+        }
+      }
+    } catch (_) {}
+    return ['C:\\'];
+  }
+
+  public async listSubdirectories(dirPath: string): Promise<Array<{ name: string; path: string }>> {
+    try {
+      if (typeof window !== 'undefined' && (window as any).webui && (window as any).webui.call) {
+        const raw = await (window as any).webui.call('list_subdirectories', dirPath);
+        if (raw) {
+          const list = JSON.parse(raw);
+          if (Array.isArray(list)) return list;
+        }
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  // --- Tela Abrir: navegar no disco e abrir projetos e grafos ---
+
+  private webuiBridge(): any | null {
+    const webui = typeof window !== 'undefined' ? (window as any).webui : undefined;
+    return webui && typeof webui.call === 'function' ? webui : null;
+  }
+
+  public hasNativeBridge(): boolean {
+    return this.webuiBridge() !== null;
+  }
+
+  public async listOpenableEntries(dirPath: string): Promise<IOpenableListing> {
+    const listing: IOpenableListing = { path: dirPath, parent: '', exists: false, truncated: false, entries: [], available: false };
+    const webui = this.webuiBridge();
+    if (!webui) return listing;
+    listing.available = true;
+    try {
+      const raw = await webui.call('list_openable_entries', dirPath);
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (parsed && Array.isArray(parsed.entries)) {
+        return {
+          path: String(parsed.path || dirPath),
+          parent: String(parsed.parent || ''),
+          exists: Boolean(parsed.exists),
+          truncated: Boolean(parsed.truncated),
+          entries: parsed.entries,
+          available: true
+        };
+      }
+    } catch (_) {}
+    return listing;
+  }
+
+  // Seletor de arquivo nativo; vazio se cancelado ou fora do aplicativo desktop.
+  public async pickFile(request: { title: string; filters: IFilePickFilter[]; initialDir?: string }): Promise<string> {
+    const webui = this.webuiBridge();
+    if (!webui) return '';
+    try {
+      const picked = await webui.call('pick_file', JSON.stringify(request));
+      return typeof picked === 'string' ? picked.trim() : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  private async readDiskFile(filePath: string): Promise<Uint8Array | null> {
+    const webui = this.webuiBridge();
+    if (!webui) return null;
+    try {
+      const raw = await webui.call('read_project_file', JSON.stringify({ filePath }));
+      const resp = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (resp && resp.success && typeof resp.base64 === 'string') {
+        return base64ToUint8Array(resp.base64);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /**
+   * Abre o que foi escolhido no disco: pasta de projeto, manifesto ou grafo .json.
+   * Um grafo dentro de <projeto>/pipelines abre o projeto inteiro; um grafo avulso so substitui o
+   * canvas do projeto atual se `options.confirmLooseGraph` aceitar.
+   */
+  public async openFromDisk(path: string, graph: Graph, options: IOpenOptions = {}): Promise<IOpenResult> {
+    const name = baseName(path);
+    const lower = name.toLowerCase();
+    const isFile = lower.endsWith('.json');
+    if (!isFile || PROJECT_MANIFEST_NAMES.includes(lower)) {
+      return this.openProjectAt(path, graph);
+    }
+
+    const bytes = await this.readDiskFile(path);
+    if (!bytes) return { ok: false, reason: 'invalid' };
+    const content = await classifyOpenedFile(bytes);
+    switch (content.type) {
+      case 'manifest':
+        return this.openProjectAt(path, graph);
+      case 'graph': {
+        const folder = dirName(path);
+        if (baseName(folder).toLowerCase() === 'pipelines') {
+          const opened = await this.openProjectAt(dirName(folder), graph);
+          if (opened.ok) return opened;
+        }
+        return this.importLooseGraph(content.schema, name, graph, options);
+      }
+      default:
+        return { ok: false, reason: 'invalid' };
+    }
+  }
+
+  // Navegador sem backend C++ (input type=file): ha so os bytes, sem caminho no disco.
+  public async openFromBytes(bytes: Uint8Array, fileName: string, graph: Graph, options: IOpenOptions = {}): Promise<IOpenResult> {
+    const content = await classifyOpenedFile(bytes);
+    switch (content.type) {
+      case 'manifest':
+        return { ok: false, reason: 'unsupported' };
+      case 'graph':
+        return this.importLooseGraph(content.schema, fileName, graph, options);
+      default:
+        return { ok: false, reason: 'invalid' };
+    }
+  }
+
+  private async openProjectAt(path: string, graph: Graph): Promise<IOpenResult> {
+    const ok = await this.loadProject(path, graph);
+    return ok ? { ok: true, kind: 'project', path: this.currentProject.rootPath } : { ok: false, reason: 'invalid' };
+  }
+
+  private importLooseGraph(schema: IGraphSchema, fileName: string, graph: Graph, options: IOpenOptions): IOpenResult {
+    if (!options.confirmLooseGraph || !options.confirmLooseGraph(fileName)) {
+      return { ok: false, reason: 'cancelled' };
+    }
+    graph.fromJSON(schema);
+    this.syncWithGraph(graph);
+    return { ok: true, kind: 'graph', path: fileName };
   }
 
   // Auxiliar para reset em testes unitários
@@ -232,5 +964,8 @@ export class ProjectManager {
     if (bus) this.bus = bus;
     this.currentProject = this.createDefaultManifest();
     this.recentProjects = [];
+    this.pipelineStorage.clear();
+    this.isInitialized = false;
+    this.initPromise = null;
   }
 }

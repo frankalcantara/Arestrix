@@ -1,0 +1,25 @@
+[submodule "third_party/SkillSpector"]
+	path = third_party/SkillSpector
+	url = https://github.com/NVIDIA/SkillSpector
+[submodule "third_party/monaco-editor"]
+	path = third_party/monaco-editor
+	url = https://github.com/microsoft/monaco-editor.git
+[submodule "third_party/i18next"]
+	path = third_party/i18next
+	url = https://github.com/i18next/i18next
+	branch = master
+[submodule "third_party/taskflow"]
+	path = third_party/taskflow
+	url = https://github.com/taskflow/taskflow
+[submodule "third_party/simdjson"]
+	path = third_party/simdjson
+	url = https://github.com/simdjson/simdjson
+[submodule "third_party/FastWebUI"]
+	path = third_party/FastWebUI
+	url = https://github.com/frankalcantara/FastWebUI
+[submodule "third_party/security-audit-skill"]
+	path = third_party/security-audit-skill
+	url = https://github.com/cloudflare/security-audit-skill
+[submodule "third_party/tracy"]
+	path = third_party/tracy
+	url = https://github.com/wolfpld/tracy

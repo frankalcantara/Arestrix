@@ -4,9 +4,10 @@
 #include <vector>
 #include <map>
 #include <variant>
-#include <nlohmann/json.hpp>
+#include <stdexcept>
+#include "util/JsonValue.hpp"
 
-using json = nlohmann::json;
+using json = taskforge::Json;
 
 namespace taskforge {
 namespace core {
@@ -20,11 +21,28 @@ enum class TaskflowNodeType {
     Cuda,
     Agent,
     Fork,
-    Join
+    Join,
+    Switch,
+    Mcp,
+    Interaction,
+    Call,
+    Output
 };
 
 enum class PortDirection { Input, Output };
-enum class PortType { Flow, Data };
+enum class PortType { Flow, Data, Call };
+
+// flow: dependencia normal; feedback: retorno de laco; call: chamada/delegacao.
+enum class EdgeKind { Flow, Feedback, Call };
+
+struct CallSettings {
+    int maxCalls = 1;
+    int timeoutSeconds = 0;
+    std::string onError = "fail";
+    std::string description;
+    bool notify = true;
+    bool allowAsync = false;
+};
 
 struct Port {
     std::string id;
@@ -57,6 +75,14 @@ struct NodeData {
     std::string templateId;
     std::vector<std::string> requiredHeaders;
     json agentSettings;
+    json mcpSettings;      // vertice mcp: servidor, ferramenta, argumentos, origem da entrada e arquivo de saida
+    json switchSettings;   // vertice switch: modo de decisao (code | rules | model), origem do texto, palavras
+    json outputSettings;   // vertice output: arquivos de entrega, origem/destino e formato
+    json interactionSettings; // vertice interaction: formulario, canal, timeout e politica
+    json callSettings;     // vertice call: input fixo e origem do input na chamada em fluxo
+    json childGraph;       // subflow/module: grafo filho aninhado
+    json pipelineInterface; // pipeline composto: interface de entrada/saida
+    json validationRules;  // Fase 11: regras de artefato avaliadas pelo runtime
 };
 
 struct EdgeData {
@@ -65,6 +91,8 @@ struct EdgeData {
     std::string sourcePortId;
     std::string targetNodeId;
     std::string targetPortId;
+    EdgeKind kind = EdgeKind::Flow;
+    CallSettings callSettings;
     bool isFeedbackLoop = false;
 };
 
@@ -87,17 +115,18 @@ struct GraphMetadata {
     std::string version;
     std::string projectId = "default";
     json globalDefaults = json::object();
+    json callLimits = json::object();
 };
 
 } // namespace core
 } // namespace taskforge
 
-// MACROS de serialização automática nlohmann
+// Serialização de enums (ARX_JSON_ENUM, util/JsonValue.hpp)
 namespace taskforge {
 namespace core {
 
 // Serialização de Enums
-NLOHMANN_JSON_SERIALIZE_ENUM(TaskflowNodeType, {
+ARX_JSON_ENUM(TaskflowNodeType, {
     {TaskflowNodeType::Static, "static"},
     {TaskflowNodeType::Condition, "condition"},
     {TaskflowNodeType::Subflow, "subflow"},
@@ -106,18 +135,64 @@ NLOHMANN_JSON_SERIALIZE_ENUM(TaskflowNodeType, {
     {TaskflowNodeType::Cuda, "cuda"},
     {TaskflowNodeType::Agent, "agent"},
     {TaskflowNodeType::Fork, "fork"},
-    {TaskflowNodeType::Join, "join"}
+    {TaskflowNodeType::Join, "join"},
+    {TaskflowNodeType::Switch, "switch"},
+    {TaskflowNodeType::Mcp, "mcp"},
+    {TaskflowNodeType::Interaction, "interaction"},
+    {TaskflowNodeType::Call, "call"},
+    {TaskflowNodeType::Output, "output"}
 })
 
-NLOHMANN_JSON_SERIALIZE_ENUM(PortDirection, {
+ARX_JSON_ENUM(PortDirection, {
     {PortDirection::Input, "input"},
     {PortDirection::Output, "output"}
 })
 
-NLOHMANN_JSON_SERIALIZE_ENUM(PortType, {
+ARX_JSON_ENUM(PortType, {
     {PortType::Flow, "flow"},
-    {PortType::Data, "data"}
+    {PortType::Data, "data"},
+    {PortType::Call, "call"}
 })
+
+// Serializacao manual de EdgeKind: um valor desconhecido e erro explicito,
+// em vez de virar silenciosamente "flow" em um build antigo.
+inline void to_json(json& j, const EdgeKind& e) {
+    switch (e) {
+        case EdgeKind::Flow: j = "flow"; break;
+        case EdgeKind::Feedback: j = "feedback"; break;
+        case EdgeKind::Call: j = "call"; break;
+    }
+}
+inline void from_json(const json& j, EdgeKind& e) {
+    if (!j.is_string()) {
+        e = EdgeKind::Flow;
+        return;
+    }
+    const std::string s = j.str();
+    if (s == "flow") e = EdgeKind::Flow;
+    else if (s == "feedback") e = EdgeKind::Feedback;
+    else if (s == "call") e = EdgeKind::Call;
+    else throw std::runtime_error("EdgeKind desconhecido: " + s);
+}
+
+inline void to_json(json& j, const CallSettings& c) {
+    j = json{
+        {"maxCalls", c.maxCalls},
+        {"timeoutSeconds", c.timeoutSeconds},
+        {"onError", c.onError},
+        {"description", c.description},
+        {"notify", c.notify},
+        {"allowAsync", c.allowAsync}
+    };
+}
+inline void from_json(const json& j, CallSettings& c) {
+    c.maxCalls = j.value("maxCalls", 1);
+    c.timeoutSeconds = j.value("timeoutSeconds", 0);
+    c.onError = j.value("onError", std::string("fail"));
+    c.description = j.value("description", std::string());
+    c.notify = j.value("notify", true);
+    c.allowAsync = j.value("allowAsync", false);
+}
 
 // Serialização manual de Port para lidar com campos opcionais seguros
 inline void to_json(json& j, const Port& p) {
@@ -153,7 +228,15 @@ inline void to_json(json& j, const NodeData& n) {
         {"criticalSectionId", n.criticalSectionId},
         {"templateId", n.templateId},
         {"requiredHeaders", n.requiredHeaders},
-        {"agentSettings", n.agentSettings}
+        {"agentSettings", n.agentSettings},
+        {"switchSettings", n.switchSettings},
+        {"mcpSettings", n.mcpSettings},
+        {"outputSettings", n.outputSettings},
+        {"interactionSettings", n.interactionSettings},
+        {"callSettings", n.callSettings},
+        {"childGraph", n.childGraph},
+        {"pipelineInterface", n.pipelineInterface},
+        {"validationRules", n.validationRules}
     };
 }
 inline void from_json(const json& j, NodeData& n) {
@@ -171,6 +254,14 @@ inline void from_json(const json& j, NodeData& n) {
     if(j.contains("templateId")) j.at("templateId").get_to(n.templateId);
     if(j.contains("requiredHeaders")) j.at("requiredHeaders").get_to(n.requiredHeaders);
     if(j.contains("agentSettings")) j.at("agentSettings").get_to(n.agentSettings);
+    if(j.contains("switchSettings")) j.at("switchSettings").get_to(n.switchSettings);
+    if(j.contains("mcpSettings")) j.at("mcpSettings").get_to(n.mcpSettings);
+    if(j.contains("outputSettings")) j.at("outputSettings").get_to(n.outputSettings);
+    if(j.contains("interactionSettings")) j.at("interactionSettings").get_to(n.interactionSettings);
+    if(j.contains("callSettings")) j.at("callSettings").get_to(n.callSettings);
+    if(j.contains("childGraph")) j.at("childGraph").get_to(n.childGraph);
+    if(j.contains("pipelineInterface")) j.at("pipelineInterface").get_to(n.pipelineInterface);
+    if(j.contains("validationRules")) j.at("validationRules").get_to(n.validationRules);
 }
 
 // Serialização manual de EdgeData para campos opcionais
@@ -181,6 +272,8 @@ inline void to_json(json& j, const EdgeData& e) {
         {"sourcePortId", e.sourcePortId},
         {"targetNodeId", e.targetNodeId},
         {"targetPortId", e.targetPortId},
+        {"kind", e.kind},
+        {"callSettings", e.callSettings},
         {"isFeedbackLoop", e.isFeedbackLoop}
     };
 }
@@ -191,9 +284,34 @@ inline void from_json(const json& j, EdgeData& e) {
     j.at("targetNodeId").get_to(e.targetNodeId);
     j.at("targetPortId").get_to(e.targetPortId);
     e.isFeedbackLoop = j.value("isFeedbackLoop", false);
+    if (j.contains("kind")) j.at("kind").get_to(e.kind);
+    else e.kind = e.isFeedbackLoop ? EdgeKind::Feedback : EdgeKind::Flow;
+    if (j.contains("callSettings")) j.at("callSettings").get_to(e.callSettings);
 }
 
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(CompilerConfig, compiler, cppStandard, buildSystem, taskflowIncludePath, outputBinaryName, enableOpenMP, enableCuda, extraFlags)
+inline void to_json(json& j, const CompilerConfig& c) {
+    j = json{
+        {"compiler", c.compiler},
+        {"cppStandard", c.cppStandard},
+        {"buildSystem", c.buildSystem},
+        {"taskflowIncludePath", c.taskflowIncludePath},
+        {"outputBinaryName", c.outputBinaryName},
+        {"enableOpenMP", c.enableOpenMP},
+        {"enableCuda", c.enableCuda},
+        {"extraFlags", c.extraFlags}
+    };
+}
+// Campos ausentes assumem o padrao (o frontend antigo nem sempre os enviava).
+inline void from_json(const json& j, CompilerConfig& c) {
+    c.compiler = j.value("compiler", "msvc");
+    c.cppStandard = j.value("cppStandard", "C++20");
+    c.buildSystem = j.value("buildSystem", "cmake");
+    c.taskflowIncludePath = j.value("taskflowIncludePath", "third_party/taskflow");
+    c.outputBinaryName = j.value("outputBinaryName", "pipeline_app");
+    c.enableOpenMP = j.value("enableOpenMP", false);
+    c.enableCuda = j.value("enableCuda", false);
+    c.extraFlags = j.value("extraFlags", std::vector<std::string>{});
+}
 
 inline void to_json(json& j, const GraphMetadata& m) {
     j = json{
@@ -203,7 +321,8 @@ inline void to_json(json& j, const GraphMetadata& m) {
         {"compilerConfig", m.compilerConfig},
         {"version", m.version},
         {"projectId", m.projectId},
-        {"globalDefaults", m.globalDefaults}
+        {"globalDefaults", m.globalDefaults},
+        {"callLimits", m.callLimits}
     };
 }
 inline void from_json(const json& j, GraphMetadata& m) {
@@ -214,6 +333,7 @@ inline void from_json(const json& j, GraphMetadata& m) {
     m.version = j.value("version", "1.0.0");
     m.projectId = j.value("projectId", "default");
     if(j.contains("globalDefaults")) j.at("globalDefaults").get_to(m.globalDefaults);
+    if(j.contains("callLimits")) j.at("callLimits").get_to(m.callLimits);
 }
 
 } // namespace core

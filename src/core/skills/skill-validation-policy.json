@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "ruleSetVersion": "4",
+  "policyVersion": "9aae97313daf2fd702d413fe69dabd4204866e27120f5d69197387fe1002cc11",
+  "reviewedAt": "2026-12-30",
+  "reviewedBy": "Arestrix maintainers",
+  "reviewProcess": "docs/quality/skill-reference-review.md",
+  "guardSkill": {
+    "path": ".agents/skills/arestrix-skill-guard/SKILL.md",
+    "sha256": "68a5b01d2eeeb95635ca9c071c18c5eea28138952461712fac4bb6ffa83b309c"
+  },
+  "ruleSources": [
+    {
+      "path": "src/core/skills/SkillSpectorRunner.ts",
+      "sha256": "830d8fbfba267a6ac6cdc792e10ac25f9e80aebc0cb9608576622b9eb8ba1ff4"
+    },
+    {
+      "path": "src/core/skills/CloudflareSkillAudit.ts",
+      "sha256": "c50077f6d22956883c57c85f0944d8f06f564e2d30e99e9219c4758c42e1d393"
+    }
+  ],
+  "references": [
+    {
+      "id": "nvidia-skillspector",
+      "role": "static-evidence",
+      "repo": "https://github.com/NVIDIA/SkillSpector",
+      "path": "third_party/SkillSpector",
+      "commit": "ce87116417b034365eca9e9b06a1ba6d185d35b0",
+      "tree": "6d16997aca930267539c7d3c5fb6eccd256faf45",
+      "version": "v2.14.0-286-gce871164",
+      "license": "Apache-2.0",
+      "skillPath": "skills/skill-inspector/SKILL.md",
+      "skillSha256": "1b5262922244961cac999d4d4368a81f0809a4487940738d92476b8e790ed4d9",
+      "reviewedAt": "2026-12-30"
+    },
+    {
+      "id": "cloudflare-security-audit",
+      "role": "boundary-methodology",
+      "repo": "https://github.com/cloudflare/security-audit-skill",
+      "path": "third_party/security-audit-skill",
+      "commit": "ff8913ca900023b4b50b7d0db54fb9c321d7d29f",
+      "tree": "5d52e76930018cd663e3b1cbc6c4d99415bf3915",
+      "version": "ff8913c",
+      "license": "MIT",
+      "skillPath": "skills/security-audit/SKILL.md",
+      "skillSha256": "aaa50f472a339eb6ee810d9f7e6fb695f93c0c33bb426b816e2de62dc1445165",
+      "reviewedAt": "2026-12-30"
+    }
+  ]
+}

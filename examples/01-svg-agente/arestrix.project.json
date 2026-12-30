@@ -1,0 +1,124 @@
+{
+  "createdAt": "2026-10-13T00:00:00Z",
+  "database": {
+    "filePath": "storage/database.sqlite",
+    "type": "sqlite",
+    "url": ""
+  },
+  "description": "Agente que cria e audita SVGs animados (tutorial do Arestrix)",
+  "environment": {},
+  "git": {
+    "autoCommitOnRun": true,
+    "autoCommitOnShutdown": true,
+    "enabled": true,
+    "isPrivate": true,
+    "lastCommitHash": "",
+    "lastSyncAt": "",
+    "provider": "github",
+    "remoteUrl": "",
+    "repositoryName": "",
+    "serverUrl": "https://github.com",
+    "username": ""
+  },
+  "globalDefaults": {
+    "codeMode": {
+      "allowedTools": [
+        "write",
+        "read",
+        "validate_svg"
+      ],
+      "customScripts": []
+    },
+    "memory": {
+      "allowedKeys": [],
+      "contextBudgetTokens": 800,
+      "domains": [],
+      "enabled": true,
+      "gate": {
+        "mode": "enforce",
+        "provider": "jev",
+        "model": "jev-latest",
+        "maxSearches": 2,
+        "minConfidence": 0.6,
+        "fallback": "brief",
+        "maxBriefChars": 1200
+      },
+      "mode": "consult",
+      "persistent": false,
+      "readBlackboard": false,
+      "recordLessons": false,
+      "semanticLessons": false,
+      "writeBlackboard": false,
+      "writeKeys": []
+    },
+    "model": {
+      "model": "deepseek-flash",
+      "promptTemplate": "",
+      "provider": "deepseek",
+      "skillPath": ""
+    },
+    "sandbox": {
+      "isolationLevel": "host_direct",
+      "maxMemoryMB": 512,
+      "network": "egress_llm_only",
+      "readOnlyMounts": [],
+      "readWriteMounts": [],
+      "timeoutSeconds": 180
+    }
+  },
+  "name": "Exemplo 1 - Agente de SVG",
+  "pipelines": [
+    {
+      "description": "Agente que cria e audita SVGs animados (tutorial do Arestrix)",
+      "file": "pipelines/main.json",
+      "id": "main",
+      "isPrimary": true,
+      "name": "Pipeline Principal"
+    }
+  ],
+  "projectId": "exemplo-svg-agente",
+  "rootPath": ".",
+  "runner": {
+    "allowRestart": true,
+    "autoStart": false,
+    "defaultTab": "progress",
+    "description": "",
+    "enabled": false,
+    "outputDir": "dist/runner",
+    "outputName": "",
+    "packaging": {
+      "appId": "Arestrix.Company.PipelineRunner",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "format": "standalone-folder",
+      "publisher": "CN=Corporate, O=Enterprise, C=BR",
+      "silentInstallArgs": "/qn ALLUSERS=1",
+      "upgradeCode": ""
+    },
+    "parameters": [],
+    "signature": {
+      "algorithm": "ed25519",
+      "enabled": false,
+      "issuer": "",
+      "keyId": "",
+      "publicKey": "",
+      "requiredForExecution": false,
+      "signature": "",
+      "signedAt": ""
+    },
+    "title": "",
+    "vault": {
+      "autoPurgeMemory": true,
+      "azureAuthMethod": "managed-identity",
+      "azureClientId": "",
+      "azureKeyVaultUrl": "",
+      "azureTenantId": "",
+      "fallbackToEnvironment": true,
+      "provider": "windows-credential-vault",
+      "secretPrefix": "Arestrix_"
+    },
+    "version": "1.0.0"
+  },
+  "updatedAt": "2026-10-23T14:23:28Z",
+  "version": "1.0.0"
+}

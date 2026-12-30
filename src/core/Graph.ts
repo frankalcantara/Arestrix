@@ -9,10 +9,13 @@ import {
   DEFAULT_NODE_MEMORY_CONFIG,
   TaskflowNodeType,
   IPort,
-  IBreadcrumbItem
-} from './types.ts';
+  IEdgeControlPoints,
+  IBreadcrumbItem, defaultSwitchSettings, defaultMcpSettings, defaultOutputSettings,
+  defaultInteractionSettings, defaultCallVertexSettings } from './types.ts';
 import { globalEventBus, EventBus } from './EventBus.ts';
 import { CommandManager } from './history/CommandManager.ts';
+import { GraphLayout, IGraphLayoutOptions } from './GraphLayout.ts';
+import { AutoLayoutCommand } from './history/GraphCommands.ts';
 
 interface INavigationFrame {
   schema: IGraphSchema;
@@ -72,7 +75,9 @@ export class Graph {
       sandbox: { ...current.sandbox, ...(defaults.sandbox || {}) },
       model: { ...current.model, ...(defaults.model || {}) },
       codeMode: { ...current.codeMode, ...(defaults.codeMode || {}) },
-      memory: { ...(current.memory || DEFAULT_NODE_MEMORY_CONFIG), ...(defaults.memory || {}) }
+      memory: { ...(current.memory || DEFAULT_NODE_MEMORY_CONFIG), ...(defaults.memory || {}) },
+      compression: { ...(current.compression || {}), ...(defaults.compression || {}) },
+      routing: { ...(current.routing || {}), ...(defaults.routing || {}) }
     };
     this.bus.emit('graph:defaults-updated', this.metadata.globalDefaults);
   }
@@ -118,6 +123,28 @@ export class Graph {
     this.bus.emit('graph:changed');
   }
 
+  /**
+   * Portas de saída de um switch: uma por caso, mais o 'default' sempre por último.
+   * O índice do caso é a posição na lista (conditionBranchIndex), o mesmo valor que o corpo C++ devolve.
+   */
+  static switchOutputs(id: string, caseNames: string[], existing: IPort[] = []): IPort[] {
+    const ports: IPort[] = caseNames.map((name, i) => ({
+      id: existing[i]?.id ?? `${id}_out_${i}`,
+      name,
+      direction: 'output',
+      type: 'flow',
+      conditionBranchIndex: i
+    }));
+    ports.push({
+      id: `${id}_out_default`,
+      name: 'default',
+      direction: 'output',
+      type: 'flow',
+      conditionBranchIndex: caseNames.length
+    });
+    return ports;
+  }
+
   buildNode(
     id: string, 
     label: string, 
@@ -135,11 +162,28 @@ export class Graph {
         { id: `${id}_out_0`, name: 'branch 0', direction: 'output', type: 'flow', conditionBranchIndex: 0 },
         { id: `${id}_out_1`, name: 'branch 1', direction: 'output', type: 'flow', conditionBranchIndex: 1 }
       ];
+    } else if (type === 'switch') {
+      outputs = Graph.switchOutputs(id, ['case 1', 'case 2']);
     } else if (type === 'agent') {
       inputs.push({ id: `${id}_in_prompt`, name: 'prompt_in', direction: 'input', type: 'data', dataType: 'std::string' });
       outputs = [
         { id: `${id}_out_0`, name: 'out', direction: 'output', type: 'flow' },
-        { id: `${id}_out_data`, name: 'artifact_out', direction: 'output', type: 'data', dataType: 'std::string' }
+        { id: `${id}_out_data`, name: 'artifact_out', direction: 'output', type: 'data', dataType: 'std::string' },
+        { id: `${id}_out_call`, name: 'call', direction: 'output', type: 'call' }
+      ];
+    } else if (type === 'output') {
+      inputs.push({ id: `${id}_in_data`, name: 'data_in', direction: 'input', type: 'data', dataType: 'std::string' });
+      outputs = [
+        { id: `${id}_out_0`, name: 'out', direction: 'output', type: 'flow' }
+      ];
+    } else if (type === 'interaction') {
+      outputs = [
+        { id: `${id}_out_0`, name: 'out', direction: 'output', type: 'flow' }
+      ];
+    } else if (type === 'call') {
+      outputs = [
+        { id: `${id}_out_0`, name: 'out', direction: 'output', type: 'flow' },
+        { id: `${id}_out_call`, name: 'call', direction: 'output', type: 'call' }
       ];
     } else {
       outputs = [
@@ -156,12 +200,17 @@ export class Graph {
       outputs,
       parameters: {},
       customLambdaBody: this.getDefaultLambdaBody(type, label),
-      agentSettings: type === 'agent' ? {
+      agentSettings: (type === 'agent' || type === 'switch') ? {
         inheritSandbox: true,
         inheritModel: true,
         inheritCodeMode: true,
         inheritMemory: true
-      } : undefined
+      } : undefined,
+      switchSettings: type === 'switch' ? defaultSwitchSettings('model') : undefined,
+      mcpSettings: type === 'mcp' ? defaultMcpSettings() : undefined,
+      outputSettings: type === 'output' ? defaultOutputSettings() : undefined,
+      interactionSettings: type === 'interaction' ? defaultInteractionSettings(label) : undefined,
+      callSettings: type === 'call' ? defaultCallVertexSettings() : undefined
     };
   }
 
@@ -179,6 +228,10 @@ export class Graph {
 
   private getDefaultLambdaBody(type: TaskflowNodeType, label: string): string {
     switch (type) {
+      case 'mcp':
+        return '';   // sem código: o gerador chama o cliente MCP nativo com as configurações do vértice
+      case 'switch':
+        return `// Switch ${label}: devolva o índice do caso (0, 1, 2...).\n// O último caso é o "default": qualquer valor fora do intervalo vai para ele.\nreturn 0;`;
       case 'condition':
         return `// Decisão de branch do agente ${label}\n// Retorna 0 para ramo 0, 1 para ramo 1\nreturn (rand() % 2);`;
       case 'subflow':
@@ -191,6 +244,12 @@ export class Graph {
         return `// Kernel CUDA acelerado na GPU: ${label}\nstd::cout << "[CUDA: ${label}] Executando kernel na GPU...\\n";`;
       case 'agent':
         return `// Agente Autônomo Code Mode: ${label}\n// Invocação em sandbox/VM isolada com streaming de eventos\nstd::cout << "[Agent: ${label}] Disparando no sandbox isolado...\\n";`;
+      case 'interaction':
+        return '';   // sem código: o canal humano é tratado pelo gerador/runtime (Fase 2B)
+      case 'call':
+        return '';   // sem código: o gerador emite runFlowCall com o alvo da aresta call
+      case 'output':
+        return `// Coletor de Entrega / Artefato: ${label}\n// Em runtime, este vértice registra e disponibiliza o artefato produzido na aba Artefatos e na pasta de saída.\nstd::cout << "[OUTPUT: ${label}] Entregável registrado com sucesso!\\n";`;
       case 'static':
       default:
         return `// Execução computacional determinística do agente: ${label}\nstd::cout << "Executando agente: ${label}\\n";`;
@@ -241,6 +300,10 @@ export class Graph {
     return Array.from(this.nodes.values());
   }
 
+  getNodes(): INodeData[] {
+    return this.getAllNodes();
+  }
+
   // --- Operações com Arestas ---
 
   addEdge(edge: IEdgeData): void {
@@ -264,8 +327,9 @@ export class Graph {
       throw new Error(`Cannot add edge: source or target node not found.`);
     }
 
-    // Identificar se a aresta é um loop condicional
-    if (source.type === 'condition') {
+    // Identificar se a aresta é um loop condicional. Chamadas (kind = call) não são fluxo
+    // e nunca viram feedback.
+    if ((edge.kind ?? 'flow') !== 'call' && (source.type === 'condition' || source.type === 'switch')) {
       const sourcePort = source.outputs.find(p => p.id === edge.sourcePortId);
       if (sourcePort && sourcePort.conditionBranchIndex !== undefined) {
         // Se a aresta retorna para o próprio nó ou nó antecedente, marca como loopback
@@ -317,6 +381,20 @@ export class Graph {
     this.bus.emit('graph:changed');
   }
 
+  updateEdge(id: string, partial: Partial<IEdgeData>): void {
+    const existing = this.edges.get(id);
+    if (!existing) return;
+
+    const updated: IEdgeData = { ...existing, ...partial };
+    if ('controlPoints' in partial && partial.controlPoints === undefined) {
+      delete updated.controlPoints;
+    }
+
+    this.edges.set(id, updated);
+    this.bus.emit('edge:updated', updated);
+    this.bus.emit('graph:changed');
+  }
+
   getEdge(id: string): IEdgeData | undefined {
     return this.edges.get(id);
   }
@@ -329,6 +407,51 @@ export class Graph {
     return this.getAllEdges().filter(
       e => e.sourceNodeId === nodeId || e.targetNodeId === nodeId
     );
+  }
+
+  // --- Organização Automática de Vértices (Auto-Layout Sugiyama 2D) ---
+
+  autoLayout(
+    recordHistory: boolean = true,
+    options?: IGraphLayoutOptions
+  ): Map<string, { x: number; y: number }> {
+    const allNodes = this.getAllNodes();
+    const allEdges = this.getAllEdges();
+    if (allNodes.length === 0) return new Map();
+
+    const newPositions = GraphLayout.computePositions(allNodes, allEdges, options);
+
+    if (recordHistory) {
+      const oldPositions = new Map<string, { x: number; y: number }>();
+      allNodes.forEach(n => oldPositions.set(n.id, { x: n.position.x, y: n.position.y }));
+
+      const oldEdgeControls = new Map<string, IEdgeControlPoints | undefined>();
+      allEdges.forEach(e => {
+        if (e.controlPoints) {
+          oldEdgeControls.set(e.id, {
+            cp1Offset: { ...e.controlPoints.cp1Offset },
+            cp2Offset: { ...e.controlPoints.cp2Offset }
+          });
+        }
+      });
+
+      this.commandManager.execute(
+        new AutoLayoutCommand(this, oldPositions, newPositions, oldEdgeControls)
+      );
+    } else {
+      for (const [id, pos] of newPositions.entries()) {
+        this.updateNodePosition(id, pos.x, pos.y);
+      }
+      for (const edge of allEdges) {
+        if (edge.controlPoints) {
+          this.updateEdge(edge.id, { controlPoints: undefined });
+        }
+      }
+    }
+
+    this.bus.emit('graph:layout-applied', newPositions);
+    this.bus.emit('graph:changed');
+    return newPositions;
   }
 
   // --- Checagem de Feedback Loop ---
@@ -344,7 +467,9 @@ export class Graph {
       if (current === sourceId) return true;
       if (!visited.has(current)) {
         visited.add(current);
-        const outgoing = this.getAllEdges().filter(e => e.sourceNodeId === current);
+        const outgoing = this.getAllEdges().filter(
+          e => e.sourceNodeId === current && (e.kind ?? 'flow') !== 'call'
+        );
         outgoing.forEach(e => stack.push(e.targetNodeId));
       }
     }
@@ -374,19 +499,38 @@ export class Graph {
     };
   }
 
-  fromJSON(schema: IGraphSchema): void {
+  fromJSON(schema: IGraphSchema, options?: { autoLayoutIfNeeded?: boolean }): void {
     this.clear();
     this.metadata = { ...schema.metadata };
 
     schema.nodes.forEach(node => {
-      this.nodes.set(node.id, { ...node });
+      this.nodes.set(node.id, {
+        ...node,
+        position: { ...node.position }
+      });
     });
 
     schema.edges.forEach(edge => {
       this.edges.set(edge.id, { ...edge });
     });
 
-    this.bus.emit('graph:loaded', schema);
+    const shouldCheckAutoLayout = options?.autoLayoutIfNeeded !== false;
+    if (shouldCheckAutoLayout) {
+      const loadedNodes = this.getAllNodes();
+      const loadedEdges = this.getAllEdges();
+      if (GraphLayout.needsAutoLayout(loadedNodes, loadedEdges)) {
+        const distributed = GraphLayout.computePositions(loadedNodes, loadedEdges);
+        for (const [id, pos] of distributed.entries()) {
+          const n = this.nodes.get(id);
+          if (n) {
+            n.position.x = pos.x;
+            n.position.y = pos.y;
+          }
+        }
+      }
+    }
+
+    this.bus.emit('graph:loaded', this.toJSON());
     this.bus.emit('graph:changed');
   }
 
@@ -408,6 +552,49 @@ export class Graph {
 
   isAtRoot(): boolean {
     return this.navigationStack.length === 0;
+  }
+
+  /** Nó alvo de um caminho de subflows/módulos a partir do nível atual. */
+  private findNodeAtPath(path: string[]): INodeData | null {
+    if (path.length === 0) return null;
+    let nodes: INodeData[] = Array.from(this.nodes.values());
+    let target: INodeData | null = null;
+    for (let i = 0; i < path.length; i++) {
+      target = nodes.find(n => n.id === path[i]) || null;
+      if (!target) return null;
+      if (i < path.length - 1) {
+        if (!target.childGraph || !Array.isArray(target.childGraph.nodes)) return null;
+        nodes = target.childGraph.nodes;
+      }
+    }
+    return target;
+  }
+
+  /** childGraph de um nó pelo caminho de subflows/módulos (cópia profunda). */
+  getChildGraph(path: string[]): IGraphSchema | null {
+    const node = this.findNodeAtPath(path);
+    if (!node || !node.childGraph) return null;
+    return JSON.parse(JSON.stringify(node.childGraph)) as IGraphSchema;
+  }
+
+  /** Substitui o childGraph de um nó pelo caminho. Usado pelo Assistente e pelo histórico. */
+  setChildGraph(path: string[], childGraph: IGraphSchema): boolean {
+    const node = this.findNodeAtPath(path);
+    if (!node) return false;
+    node.childGraph = JSON.parse(JSON.stringify(childGraph)) as IGraphSchema;
+    this.bus.emit('node:updated', this.nodes.get(path[0]) || node);
+    this.bus.emit('graph:changed');
+    return true;
+  }
+
+  /** Remove o childGraph de um nó (desfazer a criação de um subgrafo vazio). */
+  clearChildGraph(path: string[]): boolean {
+    const node = this.findNodeAtPath(path);
+    if (!node || !node.childGraph) return false;
+    delete node.childGraph;
+    this.bus.emit('node:updated', this.nodes.get(path[0]) || node);
+    this.bus.emit('graph:changed');
+    return true;
   }
 
   getBreadcrumbs(): IBreadcrumbItem[] {

@@ -1,6 +1,6 @@
 import { ICommand } from './ICommand.ts';
 import { Graph } from '../Graph.ts';
-import { INodeData, IEdgeData } from '../types.ts';
+import { INodeData, IEdgeData, IEdgeControlPoints } from '../types.ts';
 
 /**
  * Comando para adicionar um novo nó ao grafo.
@@ -22,6 +22,36 @@ export class AddNodeCommand implements ICommand {
 
   undo(): void {
     this.graph.removeNode(this.nodeData.id);
+  }
+}
+
+/**
+ * Comando para substituir o childGraph de um subflow/módulo pelo caminho de nós.
+ * Usado pelas edições aninhadas do Assistente: um único passo de desfazer restaura
+ * o subgrafo anterior (ou remove o childGraph que não existia).
+ */
+export class SetChildGraphCommand implements ICommand {
+  readonly description: string;
+  private graph: Graph;
+  private path: string[];
+  private oldChild: any | null;
+  private newChild: any;
+
+  constructor(graph: Graph, path: string[], childGraph: any) {
+    this.graph = graph;
+    this.path = [...path];
+    this.oldChild = graph.getChildGraph(this.path);
+    this.newChild = JSON.parse(JSON.stringify(childGraph));
+    this.description = `Editar subgrafo "${this.path[this.path.length - 1] || ''}"`;
+  }
+
+  execute(): void {
+    this.graph.setChildGraph(this.path, this.newChild);
+  }
+
+  undo(): void {
+    if (this.oldChild) this.graph.setChildGraph(this.path, this.oldChild);
+    else this.graph.clearChildGraph(this.path);
   }
 }
 
@@ -149,7 +179,7 @@ export class RemoveEdgeCommand implements ICommand {
 }
 
 /**
- * Comando para atualizar propriedades de um nó (nome, tipo, corpo lambda).
+ * Comando para atualizar propriedades de um vértice (nome, tipo, corpo lambda).
  */
 export class UpdateNodeCommand implements ICommand {
   readonly description: string;
@@ -207,3 +237,124 @@ export class CompoundCommand implements ICommand {
     }
   }
 }
+
+/**
+ * Comando para atualizar propriedades de uma aresta (ex.: alças de curva de Bézier estilo Inkscape).
+ */
+export class UpdateEdgeCommand implements ICommand {
+  readonly description: string;
+  private graph: Graph;
+  private edgeId: string;
+  private oldControlPoints: IEdgeControlPoints | undefined;
+  private newControlPoints: IEdgeControlPoints | undefined;
+
+  constructor(
+    graph: Graph,
+    edgeId: string,
+    oldControlPoints: IEdgeControlPoints | undefined,
+    newControlPoints: IEdgeControlPoints | undefined,
+    description?: string
+  ) {
+    this.graph = graph;
+    this.edgeId = edgeId;
+    this.oldControlPoints = oldControlPoints
+      ? {
+          cp1Offset: { ...oldControlPoints.cp1Offset },
+          cp2Offset: { ...oldControlPoints.cp2Offset }
+        }
+      : undefined;
+    this.newControlPoints = newControlPoints
+      ? {
+          cp1Offset: { ...newControlPoints.cp1Offset },
+          cp2Offset: { ...newControlPoints.cp2Offset }
+        }
+      : undefined;
+    this.description = description || `Ajustar Curva Bézier (${edgeId})`;
+  }
+
+  execute(): void {
+    this.graph.updateEdge(this.edgeId, {
+      controlPoints: this.newControlPoints
+        ? {
+            cp1Offset: { ...this.newControlPoints.cp1Offset },
+            cp2Offset: { ...this.newControlPoints.cp2Offset }
+          }
+        : undefined
+    });
+  }
+
+  undo(): void {
+    this.graph.updateEdge(this.edgeId, {
+      controlPoints: this.oldControlPoints
+        ? {
+            cp1Offset: { ...this.oldControlPoints.cp1Offset },
+            cp2Offset: { ...this.oldControlPoints.cp2Offset }
+          }
+        : undefined
+    });
+  }
+}
+
+/**
+ * Comando atômico para organizar/distribuir automaticamente todos os vértices do grafo (Auto-Layout).
+ */
+export class AutoLayoutCommand implements ICommand {
+  readonly description: string = 'Auto-Organizar Layout do Grafo';
+  private graph: Graph;
+  private oldPositions: Map<string, { x: number; y: number }>;
+  private newPositions: Map<string, { x: number; y: number }>;
+  private oldEdgeControls: Map<string, IEdgeControlPoints | undefined>;
+
+  constructor(
+    graph: Graph,
+    oldPositions: Map<string, { x: number; y: number }>,
+    newPositions: Map<string, { x: number; y: number }>,
+    oldEdgeControls?: Map<string, IEdgeControlPoints | undefined>
+  ) {
+    this.graph = graph;
+    this.oldPositions = new Map();
+    oldPositions.forEach((pos, id) => this.oldPositions.set(id, { ...pos }));
+    this.newPositions = new Map();
+    newPositions.forEach((pos, id) => this.newPositions.set(id, { ...pos }));
+    this.oldEdgeControls = new Map();
+    if (oldEdgeControls) {
+      oldEdgeControls.forEach((cp, id) => {
+        this.oldEdgeControls.set(
+          id,
+          cp
+            ? {
+                cp1Offset: { ...cp.cp1Offset },
+                cp2Offset: { ...cp.cp2Offset }
+              }
+            : undefined
+        );
+      });
+    }
+  }
+
+  execute(): void {
+    for (const [id, pos] of this.newPositions.entries()) {
+      this.graph.updateNodePosition(id, pos.x, pos.y);
+    }
+    for (const edgeId of this.oldEdgeControls.keys()) {
+      this.graph.updateEdge(edgeId, { controlPoints: undefined });
+    }
+  }
+
+  undo(): void {
+    for (const [id, pos] of this.oldPositions.entries()) {
+      this.graph.updateNodePosition(id, pos.x, pos.y);
+    }
+    for (const [edgeId, cp] of this.oldEdgeControls.entries()) {
+      this.graph.updateEdge(edgeId, {
+        controlPoints: cp
+          ? {
+              cp1Offset: { ...cp.cp1Offset },
+              cp2Offset: { ...cp.cp2Offset }
+            }
+          : undefined
+      });
+    }
+  }
+}
+

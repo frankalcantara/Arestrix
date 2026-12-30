@@ -8,7 +8,7 @@
 #include <fstream>
 #include <regex>
 #include <chrono>
-#include <nlohmann/json.hpp>
+#include "util/JsonValue.hpp"
 
 namespace taskforge {
 namespace sandbox {
@@ -38,11 +38,13 @@ public:
     void setStateFilePath(const std::string& path);
     std::string getStateFilePath() const;
 
-    // Resolve placeholders como {itemId} ou {id} no caminho
-    std::string resolvePattern(const std::string& pattern, const std::string& itemId) const;
+    // Resolve placeholders como {itemId} ou {id} no caminho. Estatico para ser
+    // reaproveitado pela validacao de artefato do runtime de agentes.
+    static std::string resolvePattern(const std::string& pattern, const std::string& itemId);
 
-    // Valida artefato físico no disco
-    bool validateArtifact(const std::string& resolvedPath, size_t minBytes, const std::string& regexPattern) const;
+    // Valida artefato fisico no disco. Nao depende do estado do resume engine.
+    static bool validateArtifact(const std::string& resolvedPath, size_t minBytes,
+                                 const std::string& regexPattern);
 
     // Verifica se etapa já foi concluída (com auto-recuperação física)
     bool isStageCompleted(
@@ -76,7 +78,7 @@ public:
     void resetCheckpoint(const std::string& itemId = "", const std::string& stageId = "");
 
     // Obtém snapshot JSON completo do checkpoint
-    nlohmann::json getStateJson();
+    taskforge::Json getStateJson();
 
     // Carrega do disco
     void loadFromDisk();
@@ -89,7 +91,7 @@ public:
 
 private:
     std::string m_stateFilePath;
-    nlohmann::json m_state;
+    taskforge::Json m_state;
     mutable std::mutex m_mutex;
 
     std::string currentTimestamp() const;

@@ -9,8 +9,18 @@ __pycache__/
 *.ilk
 *.exp
 *.lib
+
+# Executaveis gerados na raiz pelo build nativo (Linux/macOS; o Windows usa .exe)
+/arestrix
+/arestrix-cli
+/arestrix-gateway
+/arestrix-memory
 .DS_Store
 *.local
+
+# Claude Code: worktrees por tarefa e configuracao pessoal
+.claude/worktrees/
+.claude/settings.local.json
 
 # Manual de marca e ativos visuais
 Manual_de_Marca/
@@ -21,14 +31,98 @@ PLANO_DE_IMPLEMENTACAO.md
 # Duvidas e rascunhos de design (nao versionados)
 DUVIDAS_*.md
 
-# Binarios e objetos de build Linux
-arestrix
-CppCore/arestrix
-build/
-*.o
-*.d
-*.a.tmp
-
 # Planilhas reais de teste (nao versionar)
-teste-excel/
 tests/fixtures/real/
+
+# Arquivos de teste de usuario
+teste-excel/
+testeCriavideo/
+testeTutoria/
+projects/
+arestrix-recent-projects.json
+taskforge-recent-projects.json
+*.arestrix
+
+# Workspace de desenvolvimento na raiz do repositorio (nao e conteudo do produto)
+/arestrix.project.json
+/arestrix-mcp-servers.json
+/pipelines/
+/storage/
+/workspace/
+/output/
+
+# Dados gerados em tempo de execucao
+*.sqlite
+*.sqlite3
+*.db
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+# Dumps/backups de bancos nunca entram no Git: a custodia e externa ao Arestrix
+*.sql
+# Fixture SQL versionado da Fase 0 (memory-v4) e revisavel em diff.
+!tests/fixtures/memory-v4/*.sql
+*.dump.json
+*.db.corrupt-*
+/arestrix-blackboard-*.json
+/arestrix-memory-*.json
+
+/build/
+/build-*/
+/.deps/
+/runtime/
+Output/
+
+# Notas internas de projeto (nao fazem parte da documentacao publica)
+/docs/internal/
+
+# Cache da busca no projeto
+.arestrix/
+.workspace/
+
+# Notas de sessao do agente (dados pessoais de ambiente: nunca versionar)
+continue-aqui.mcp
+
+# Saidas locais de trabalho do agente (nao fazem parte do produto)
+/Claude outputs/
+/scripts/agent_crawler/
+
+# Modelos e pesos de IA locais
+*.gguf
+*.safetensors
+*.bin
+*.onnx
+*.pt
+*.pth
+models/
+
+# Datasets e arquivos colunares pesados
+*.parquet
+*.arrow
+*.feather
+*.h5
+*.hdf5
+
+# Arquivos compactados e imagens de disco
+*.tar
+*.gz
+*.zip
+*.7z
+*.rar
+*.iso
+
+# Midias pesadas
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.wav
+
+# Caches e temporarios
+temp/
+cache/
+*.cache
+*.log
+
+# Artefatos de release (gerados localmente; nunca versionar)
+/release/

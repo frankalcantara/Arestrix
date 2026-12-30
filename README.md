@@ -1,385 +1,260 @@
-# Arestrix ⚡
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/arestrix-logo-reverse.svg">
+    <img src="docs/assets/arestrix-logo.svg" alt="Arestrix" width="440">
+  </picture>
+</p>
 
-**Arestrix** is a high-performance, next-generation visual node graph orchestrator and IDE built with **Three.js (WebGL)**, **TypeScript**, and a native **C++ Backend (WebUI)** for modeling, visualizing, and executing concurrent, heterogeneous agent pipelines powered by **Taskflow in C++20**.
+<p align="center">
+  <b>English</b> &nbsp;|&nbsp; <a href="README.pt-BR.md">Português</a>
+</p>
 
----
+<p align="center">
+  <a href="https://github.com/frankalcantara/Arestrix/releases"><img alt="Beta release" src="https://img.shields.io/github/v/release/frankalcantara/Arestrix?include_prereleases&label=beta&style=flat-square"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-14151A?style=flat-square"></a>
+  <img alt="Platform: Windows and Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-4B4F5C?style=flat-square">
+  <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=flat-square&logo=c%2B%2B">
+</p>
 
-## 💡 What is Arestrix?
+<p align="center">
+  <b>Visual orchestration and native C++20 compilation for AI agent pipelines.</b><br>
+  <i>Design the graph, compile it to Taskflow, and ship a standalone runner.</i>
+</p>
 
-Modern concurrent applications—ranging from autonomous multi-agent pipelines to high-throughput data processing and compute engines—demand fine-grained task parallelism, dynamic subflow decomposition, stochastic conditional branching, and strict execution isolation.
+<p align="center">
+  <b>2.10.0</b> &nbsp;·&nbsp; <a href="CHANGELOG.md">Changelog</a> &nbsp;·&nbsp; <a href="docs/README.md">Documentation</a>
+</p>
 
-While C++20 and the **Taskflow** library provide a world-class parallel runtime, hand-crafting complex task graphs with feedback loops, nested subflows, and sandboxed AI workers in raw code can be tedious and error-prone.
+<p align="center">
+  <img src="docs/assets/screenshots/studio-main.webp" alt="Arestrix Studio: a multi-agent pipeline running on the canvas" width="960">
+</p>
 
-**Arestrix** bridges this gap by providing an intuitive 2.5D visual canvas with instant C++20 code generation, automated MSVC/GCC compilation, native sandbox execution drivers, real-time streaming telemetry, and a persistent resume engine.
-
-### Core Architectural Layers
-
-Arestrix follows a decoupled three-tier architecture:
-
-1. **Pure Logical Layer (Frontend `src/core/`)**:
-   - In-memory graph data structure (`Graph`) with topological sorting and cycle detection.
-   - Subflow hierarchy and nested child graphs.
-   - Reversible editing history powered by the **Command Pattern** (`CommandManager`, `ICommand`), with undo/redo support (`Ctrl+Z` / `Ctrl+Y`).
-   - Headless C++20 Taskflow code generator (`TaskflowGenerator`, in `CppCore/src/compiler/`).
-
-2. **Visual & Interaction Layer (Frontend `src/view/`)**:
-   - Hardware-accelerated Three.js WebGL canvas.
-   - Smooth 2.5D orthographic camera with cursor-centered exponential zoom and drag panning (`CameraController`).
-   - Procedural infinite background grid rendered with custom GPU shaders (`InfiniteGrid`).
-   - Interactive node graph cards, live execution telemetry badges, and hierarchical breadcrumb navigation.
-   - Smooth cubic Bézier connections using Three.js Fat Lines (`Line2`).
-
-3. **Compiler & Native Toolchain Bridge (Backend `CppCore/`)**:
-   - A lightweight, native C++ application wrapped with **WebUI** that statically serves the Vite-built frontend.
-   - Cross-platform: **MSVC (`cl.exe`)** on Windows and **GCC (`g++`)** on Linux (Ubuntu). The backend is written in **C++23** and stays compatible with **C++20** (see [Language Standard](#-language-standard-c23--c20)); the generated Taskflow pipelines target C++20.
-   - Integrated execution drivers for host processes, Docker containers, and MicroVMs.
-   - Thread-safe streaming telemetry emitter and checkpoint persistence engine.
-
----
-
-## 🤖 Autonomous Agents & Code Mode Orchestration
-
-Arestrix features first-class support for autonomous AI agents based on the **Code Mode** paradigm, allowing each node in the DAG to act as an isolated worker with fine-grained permissions:
-
-### 1. Isolated Sandbox & MicroVM Drivers
-Each agent node can be configured to execute within its own secure environment:
-- **Docker Containers**: Ephemeral execution containers with read-only (`RO`) system mounts, dedicated read-write (`RW`) working directories, strict RAM limits, and configurable network policies (`offline`, `egress_llm_only`, or `full`).
-- **MicroVMs**: WSL2 / MicroVM lightweight virtualization for strict kernel-level isolation.
-- **Host Process**: Native OS subprocess execution supervised with Win32 job controls, stdout/stderr stream piping, and timeout watchdogs.
-
-### 2. Multi-Provider Model Routing & Per-Node Modals
-Floating configuration modals directly on each canvas node allow tailoring execution parameters:
-- **Model & Skill Configuration (🧠)**: Route tasks across diverse providers (Anthropic Claude Opus/Sonnet, DeepSeek v4-pro/Flash, Google Gemini, Jev visual engine, or local models), customize prompt templates, and bind specialized `SKILL.md` skill files.
-- **Granular Code Mode Tools (🔧)**: Restrict permissions to specific tools (`write`, `edit`, `read`, `bash`, `validate_svg`) and authorized validation scripts.
-- **Global Pipeline Defaults (⚙️)**: Configure workspace-wide defaults from the toolbar with optional cascade inheritance on every node (`[x] Herdar Padrão Global`).
-
-### 3. Real-Time Streaming Telemetry
-Native C++ streaming integration (`AgentTelemetryEmitter`) delivers live feedback from active agents:
-- **Reasoning Accumulation (`thinking_delta`)**: Real-time token/byte counter and preview inspecting the agent's internal thought process.
-- **Tool Execution Monitoring**: Instant notification on tool invocations (`tool_start` / `tool_end`) with arguments and success status.
-- **Automated Rate-Limit Handling**: Regex-based detection of HTTP 429 quota exhaustion (`RESOURCE_EXHAUSTED`, `Rate limit reached`) with countdown timers for scheduled retries.
-- **Live Canvas Badges**: Nodes visually reflect execution status (`🧠 thinking`, `🔧 tool call`, `⏳ 429 retry`, `✔ completed`).
-
-### 4. Batch Pipelines & Fault-Tolerant Resume Engine
-For complex multi-stage pipelines processing large collections of items (e.g. articles, data batches):
-- **Atomic Checkpoint Persistence (`PipelineResumeEngine`)**: Tracks execution states per item and per stage in `pipeline-state.json` with atomic file swapping.
-- **Physical Artifact Validation & Auto-Recovery**: Checks filesystem artifacts (file existence, minimum byte size, and regex content verification such as YAML frontmatter) or log exit codes. Stages with valid outputs are automatically marked as completed (`recoveredFromArtifact: true`), skipping redundant API calls.
-- **Serialized Bottleneck Chaining**: Define heavy stages (e.g. redaction) to run sequentially across items to stay within provider limits, while downstream stages (diagram generation, frontmatter, animation) run concurrently.
-- **Batch Orchestrator Modal (📦)**: Dedicated interface on the toolbar to set batch items, configure concurrency, toggle serialized stages, and monitor live progress across the checkpoint matrix.
+<p align="center">
+  <img src="docs/assets/screenshots/properties-hub.webp" alt="Office-style Properties hub for Studio, Workspace and Project" width="470">
+  <img src="docs/assets/screenshots/studio-dark.webp" alt="Arestrix Studio in the dark theme with a running multi-agent graph" width="470">
+</p>
 
 ---
 
-## 🚀 How to Run Arestrix
+## Try it without building
 
-The project is unified under a fast C++ backend using **WebUI**, giving you a native Windows Desktop experience while leveraging the Three.js WebGL canvas.
+Download the ready-to-run **Windows x64** or **Linux x64** build from
+[**Releases**](https://github.com/frankalcantara/Arestrix/releases/latest):
 
-### 📦 Prerequisites & Toolchain Setup
+- **Windows installer (recommended):** run `arestrix-<version>-windows-x64-setup.exe`. It installs
+  per user in `%LOCALAPPDATA%\Programs\Arestrix` without administrator rights and checks WebView2,
+  the Visual C++ Redistributable, Git/GitHub credentials, MSVC Build Tools and provider API keys
+  without exposing their values.
+- **Windows portable:** extract the ZIP to any folder and run `start-arestrix.bat`. The extracted
+  folder becomes `ARESTRIX_HOME`.
+- **Linux (Debian/Ubuntu):** install `arestrix_<version>_amd64.deb` with
+  `sudo apt install ./arestrix_<version>_amd64.deb`. It installs under `/usr/lib/arestrix`, puts
+  `arestrix` on `PATH` and adds a desktop entry; the Studio window needs GTK 3 and WebKitGTK 4.1.
+- **Linux portable:** verify `arestrix-<version>-linux-x64.tar.gz.sha256`, extract the tarball and
+  run `./arestrix`. The CLI, gateway and CPU runtime work without GTK/WebKit.
 
-Arestrix runs on **Windows (MSVC)** and **Linux/Ubuntu (GCC)**. Install the common requirements plus the toolchain for your platform.
+On Windows, the CLI is installed with the Studio (`arestrix-cli.exe`); the `.deb` puts
+`arestrix-cli` on `PATH`. Compiling pipelines additionally requires the platform compiler (MSVC
+Build Tools on Windows, g++/clang++ on Linux); the package does not bundle a compiler.
+Every build ships `SHA256SUMS`, `SBOM.json` and a per-file `package-manifest.json`. The rolling
+`latest` pre-release carries the Windows build from `main`; version tags publish stable Windows and
+Linux releases.
 
-1. **Node.js (v18.0+) & npm**:
-   - Download from [nodejs.org](https://nodejs.org/) or install via Windows Package Manager:
-     ```powershell
-     winget install OpenJS.NodeJS.LTS
-     ```
-   - Installs frontend packages: Three.js, Vite, TypeScript, Vitest, and `vite-plugin-singlefile`.
+## What is Arestrix?
 
-2. **Python 3 (v3.10+)**:
-   - Download from [python.org](https://www.python.org/) or install via winget:
-     ```powershell
-     winget install Python.Python.3.12
-     ```
-   - Powers the automated build script (`CppCore/dev.py`) using standard library utilities.
+Arestrix is a desktop studio and native compiler for AI agent workflows. You draw a pipeline on a
+graph canvas; Arestrix validates it, generates C++20 source and compiles it with
+[Taskflow](https://github.com/taskflow/taskflow) into parallel task DAGs.
 
-3. **Windows — Visual Studio 2022 (Community or Build Tools) with MSVC C++20/C++23**:
-   - Install Visual Studio Community or Visual Studio Build Tools:
-     ```powershell
-     winget install Microsoft.VisualStudio.2022.Community
-     ```
-   - **Required Workload**: Select **"Desktop development with C++"** (*Desenvolvimento para Desktop com C++*).
-   - **Key Components**: MSVC v143 (x64/x86 C++ build tools), Windows 10/11 SDK, and `nmake.exe`.
+- **Visual design, native execution.** The graph is not interpreted. It becomes a compiled program.
+- **Local-first by default.** Projects, memory, logs and databases stay on the machine; only model
+  and MCP calls leave it.
+- **Built for delivery.** Export a standalone runner with optional MSI/MSIX packaging for managed
+  Windows deployment.
+- **Secrets stay out of the project.** Credentials are resolved at runtime through Windows DPAPI or
+  Azure Key Vault / Managed Identity.
+- **Reviewable artifacts.** Graphs, generated C++ and packaging metadata are text files that can be
+  versioned and reviewed.
 
-   **Linux (Ubuntu 22.04+) / WSL2 — GCC 13+ recommended** (GCC 11/12 work through the `-std=c++2b` alias, handled automatically). See [Building on WSL2 / Ubuntu](#-building-on-wsl2--ubuntu) for the full step-by-step guide:
-   ```bash
-   sudo apt install build-essential curl unzip git python3 xdg-utils
-   # Node.js 18+ is installed separately (see the WSL2 / Ubuntu section)
-   ```
-   The Linux static WebUI library is vendored in `CppCore/vendor/webui/linux/`; `make -f Makefile.linux setup` re-downloads it if missing. The WebUI window needs a Chromium-based browser (or Firefox) installed.
+## Why Arestrix?
 
-4. **Optional Enhancements**:
-   - **Docker Desktop / Podman**: If you plan to isolate agent tasks inside container sandboxes (Phase 9/11).
-   - **Graphviz (`dot`)**: If you wish to export standalone SVG architecture diagrams:
-     ```powershell
-     winget install Graphviz.Graphviz      # Windows
-     ```
-     ```bash
-     sudo apt install graphviz             # Ubuntu
-     ```
-
----
-
-### 🔧 First-Time Installation
-
-Clone the repository and install the frontend dependencies:
-
-```powershell
-npm install
-```
-
----
-
-### 🐧 Building on WSL2 / Ubuntu
-
-Everything needed to compile and run Arestrix on **Windows with WSL2 (Ubuntu 22.04 / 24.04)**. The same steps work on a native Ubuntu machine, skipping step 1.
-
-#### 1. Install WSL2 with Ubuntu (Windows side, once)
-
-In an elevated PowerShell:
-
-```powershell
-wsl --install -d Ubuntu-24.04
-wsl --set-default-version 2
-wsl -l -v          # confirm VERSION = 2
-```
-
-Reboot if requested, then open the Ubuntu terminal and create your Linux user.
-GUI/browser windows require **WSLg** (included in Windows 11 and recent Windows 10 builds; keep WSL updated with `wsl --update`).
-
-#### 2. Install the system dependencies
-
-| Package | Why it is needed |
+| Concern | How Arestrix addresses it |
 | :--- | :--- |
-| `build-essential` | `g++`, `make`, libc headers — compiles the C++23 backend (GCC 13+ recommended; GCC 11/12 fall back to `-std=c++2b`) |
-| `curl`, `unzip` | `make -f Makefile.linux setup` uses them to fetch the WebUI static library if it is missing |
-| `git` | Clone the repository |
-| `python3` (3.10+) | Runs the build script `CppCore/dev.py` |
-| `xdg-utils`, `wslu` | Let WebUI open the default browser from inside WSL (`xdg-open` / `wslview`) |
-| Node.js 18+ and `npm` | Builds the Three.js/TypeScript frontend (Vite, `tsc`, Vitest) |
+| **Prototype-to-production gap** | The same graph can be executed in the Studio or compiled into a distributable runner. |
+| **Runtime footprint** | The Studio avoids Electron and the generated program runs as a native binary. |
+| **Credential exposure** | Project files hold variable names or `${NAME}` references, never secret values. |
+| **Operational trust** | Exported packages carry an integrity manifest; the runner can verify it before execution. |
+| **Vendor lock-in** | MIT-licensed, local project format and support for multiple model providers and MCP servers. |
+
+## Feature highlights
+
+- **Visual graph editor** - Office-inspired ribbon, templates, decision vertices, feedback loops,
+  undo/redo and graph validation.
+- **Office Properties hub** - Studio, Workspace and Project settings in one Office-style surface,
+  with explicit inheritance, origin badges and specialist editors for credentials, Git and memory.
+- **Office File menu** - Info, New, Open, Save, Export and Options with Office tables, action cards,
+  vector icons and a Backstage that stays behind Properties.
+- **Light and dark themes** - Light, dark or follow-system appearance across the ribbon, task pane,
+  console, Backstage and all Office dialogs. The canvas remains an independent preference.
+- **Native C++20 compiler** — inspect generated Taskflow code in Monaco, compile it with MSVC or
+  GCC/Clang, and reuse unchanged builds.
+- **Agent runtime** - tool loop, sandboxes, per-vertex model settings, live telemetry and batch
+  resume.
+- **Local AI models** - managed llama.cpp runtime, pre-approved GGUF catalog, hardware-aware
+  recommendation and CPU fallback. No inference runtime is bundled by default.
+- **Enterprise AI Gateway** - on-prem proxy with virtual keys, budgets and rate limits by
+  key/project/user/provider/model, usage ledger and fail-closed routing. Local models are exempt.
+- **Project memory (AMG)** - opt-in SQLite temporal multigraph with per-vertex `off`/`consult`/`learn`
+  modes, `memory_search` and pending `memory_propose_lesson` proposals, success/failure episodes,
+  evidence-backed promotion, project-declared continuation state (`project`/`task_type`/`item` scopes,
+  schema, TTL and CAS), optional hybrid retrieval (EmbeddingGemma 2 or Qwen3-Embedding-4B) with a
+  full index fingerprint, deterministic consolidation, validator-gated playbooks, workspace
+  promotion, injected/consulted/used tracking, a token-budgeted brief and context A/B in the Studio.
+  The advanced multigraph is implemented as opt-in: sources/passages, validated claims, lenses and
+  facets, canonical paths with serving and shortcuts, bounded beam traversal, local/frontier routing
+  and interdomain bridge hypotheses. Telemetry lives in a separate database. The experimental
+  switches remain off; measurement is complete on the curated corpus, the 14 examples and the real
+  embedding endpoints. See [roadmap and known limitations](docs/en/roadmap.md) and
+  [how memory works](docs/en/how-memory-works.md).
+- **Arestrix Library** - audited skill, MCP and template assets with Studio, Workspace and Project
+  scopes, project pins, built-in/workspace imports and a native GitHub source with commit pin,
+  license check and on-demand downloads.
+- **Workspaces, skills and MCP** - local skill catalogs and MCP servers with a persistent session
+  per server, including HTTP/Streamable HTTP and per-server headers.
+- **Delivery and governance** — standalone runner, MSI/MSIX packaging, DPAPI/Azure Key Vault
+  integration and HMAC integrity verification.
+- **Bilingual** — interface and documentation in English and Portuguese.
+
+See the [feature showcase](docs/product/showcase.md) for screenshots of each area.
+
+## Quick start
+
+### Requirements
+
+- Git 2.30+
+- Node.js 20+
+- Python 3.10+
+- CMake 3.20+
+- A C++20 compiler: MSVC v143+ on Windows, GCC 11+ or Clang 14+ on Linux
+
+### Build and launch
 
 ```bash
-sudo apt update
-sudo apt install -y build-essential curl unzip git python3 xdg-utils wslu
+# Clone with the pinned third-party submodules
+git clone --recurse-submodules https://github.com/frankalcantara/Arestrix.git
+cd Arestrix
+
+# Install frontend dependencies
+npm ci
+
+# Build the frontend and the C++ backend, then open the Studio
+python CppCore/dev.py
 ```
 
-> **Do not use `sudo apt install nodejs npm`** on Ubuntu 22.04: it ships Node 12, which is too old for Vite 5. Install a current LTS with `nvm` instead:
-> ```bash
-> curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
-> source ~/.bashrc
-> nvm install --lts
-> node -v            # must be v18 or newer
-> ```
+Optional: enable the secret-scanning pre-commit hook once per clone with `npm run hooks:install`.
 
-Optional extras: `graphviz` (SVG architecture export), `docker.io` or Docker Desktop with WSL integration (Docker sandbox driver), and a Linux browser such as Chromium/Firefox if you prefer not to use the Windows browser through `wslview`.
+Inside the Studio:
 
-#### 3. Get the code (keep it inside the Linux filesystem)
+1. Open one of the [examples](examples/README.md) or create a project.
+2. Choose a provider and model in **File > Properties > Project > Model & tools**; API keys are read
+   from environment variables or your credential vault.
+3. Press **F5** to compile and run the graph with live telemetry.
+4. Use **Export Standalone Runner** to package the pipeline for delivery.
 
-Clone into your Linux home (e.g. `~/projetos`), **not** under `/mnt/c/...`: compilation and `npm install` are dramatically slower across the Windows mount, and file permissions behave differently.
+For CI, servers or a terminal-only workflow, use the headless runner generated by the same build:
+
+```powershell
+.\arestrix-cli.exe run .\examples\04-memoria\pipelines\main.json --root .\examples\04-memoria
+```
+
+See [`arestrix-cli`](docs/en/arestrix-cli.md) for `gen`, `env`, `check`, `doctor`, native
+`memory report`, `mcp`, `project`, `--ci`, batch mode, exit codes and troubleshooting.
+
+No API key is required to run the scripted end-to-end examples:
 
 ```bash
-mkdir -p ~/projetos && cd ~/projetos
-git clone https://github.com/frankalcantara/arestrix.git
-cd arestrix
-npm install
+python scripts/e2e_examples.py
 ```
 
-#### 4. Build and run
+## Documentation
 
-One command (builds the frontend, compiles the backend, launches the app):
-
-```bash
-cd CppCore
-python3 dev.py
-```
-
-Or step by step:
-
-```bash
-npm run build                          # from the repository root -> dist/index.html
-cd CppCore
-make -f Makefile.linux                 # C++23; produces CppCore/arestrix and ../arestrix
-make -f Makefile.linux STD=c++20       # C++20 compatibility build
-make -f Makefile.linux info            # show the compiler and -std flag in use
-cd .. && ./arestrix                    # launch (must run from the repository root)
-```
-
-The first build also downloads `libwebui-2-static.a` into `CppCore/vendor/webui/linux/` when it is absent (`make -f Makefile.linux setup`).
-
-#### 5. Troubleshooting
-
-| Symptom | Fix |
+| Start here | What you will find |
 | :--- | :--- |
-| `[C++ Aviso] Nao foi possivel abrir um navegador automaticamente` | The server is still running: open the printed `http://localhost:<port>` URL in your Windows browser, or install `wslu xdg-utils`. |
-| `'make'/'g++' nao encontrados` | `sudo apt install build-essential` |
-| `unrecognized command-line option '-std=c++23'` | Old GCC. The Makefile already falls back to `c++2b`; otherwise install `g++-13` and run `make -f Makefile.linux CXX=g++-13`. |
-| `curl`/`unzip: command not found` during `setup` | `sudo apt install curl unzip` |
-| `tsc`/`vite` errors or `npm` syntax errors | Node is too old; reinstall via `nvm` (see above) and run `npm install` again. |
-| Very slow builds | The repository is under `/mnt/c/...`; move it into `~/`. |
-| No window / GUI errors | Run `wsl --update` in PowerShell and `wsl --shutdown`, then reopen Ubuntu (WSLg). |
+| [Documentation hub](docs/README.md) | The complete guide, organized by language and topic. |
+| [Getting started](docs/en/getting-started.md) | Requirements, build, model configuration and first execution. |
+| [Architecture](docs/en/architecture.md) | Studio, engine, WebUI and the graph-to-C++ pipeline. |
+| [`arestrix-cli`](docs/en/arestrix-cli.md) | Headless execution, CI usage, exit codes and troubleshooting. |
+| [Institution memory](docs/en/how-memory-works.md#12-institution) | `arestrix-memory`: authenticated HTTP API and MCP (stdio and `/mcp`). |
+| [Skill validation](docs/quality/skill-reference-review.md) | Arestrix Skill Guard: NVIDIA SkillSpector + Cloudflare security-audit, lock and reference review. |
+| [Examples](examples/README.md) | Fourteen runnable projects, from a two-agent pipeline to callable subflows, flow Call vertices, asynchronous and parallel calls, generated forms, project memory, web research and reversible context compression. |
+| [Test audit log](docs/quality/test-audit-log.md) | Chronological test rounds and integrity audits. |
+| [Release gate](docs/en/release.md) | Reproducible validation, SHA-256 manifest and SBOM before distribution. |
+| [Release 2.8 test plan](docs/quality/release-test-plan.md) | Current release matrix, evidence and remaining acceptance tests (in Portuguese). |
+| [Changelog](CHANGELOG.md) | Release history, changes and known limitations. |
 
-> The host-process sandbox driver and the stdio MCP transport run natively on Linux/WSL. The native folder picker needs `zenity` or `kdialog` (`sudo apt install zenity`); without them the UI falls back to the browser's directory input.
+## Project status
 
----
+**Arestrix 2.10.0** is the current release (2026-11-13). The Studio runs on Windows and Linux;
+generated pipelines compile with the platform toolchain. APIs, file formats and command-line flags
+may still change between minor releases. See the [changelog](CHANGELOG.md) for the current
+limitations. The Windows installer and the Linux tarball and `.deb` are generated and validated;
+clean-machine validation, the Linux AppImage and the macOS matrix are still pending. Track them in the
+[test audit log](docs/quality/test-audit-log.md) and the
+[Release 2.8 test plan](docs/quality/release-test-plan.md).
 
-### 🏃 Execution Modes
+## Security
 
-#### Mode 1: Full Standalone Desktop Application (Native C++ + WebUI) — *Recommended*
+- Report vulnerabilities privately according to [SECURITY.md](SECURITY.md).
+- Read the [security and governance model](docs/security/governance.md).
+- Read the [privacy policy](PRIVACY.md).
+- Check [dependency advisories](docs/security/dependency-advisories.md) before upgrading npm
+  packages.
+- Third-party components and licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-This mode compiles the C++ native backend (`arestrix.exe` on Windows, `arestrix` on Linux), starts a dedicated desktop window, and provides full access to native compilation, sandboxes, streaming telemetry, and MCP server transports.
+## Contributing
 
-To build everything automatically and launch (same command on both platforms):
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests, commit
+conventions and the pull request checklist, and follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
-```bash
-cd CppCore
-python dev.py          # Windows (python) / Linux (python3 dev.py)
-```
+- Use [GitHub Discussions](https://github.com/frankalcantara/Arestrix/discussions) for questions and
+  ideas.
+- Use the issue templates for reproducible bugs and feature requests.
+- Do not open a public issue for a security vulnerability.
 
-**What `python dev.py` executes automatically under the hood:**
-1. **Frontend Compilation**: Runs `npm run build` at the root folder, compiling TypeScript, Three.js, and CSS into a single bundled `dist/index.html` (via `vite-plugin-singlefile`).
-2. **WebUI Static Library**: On Windows, verifies/downloads the pre-built `webui-2-static.lib` in `vendor/webui`; on Linux, uses the vendored `libwebui-2-static.a`.
-3. **Toolchain**:
-   - *Windows*: uses `vswhere.exe` to locate Visual Studio, activates the `vcvars64.bat` 64-bit toolchain, and invokes `nmake -f Makefile`.
-   - *Linux*: invokes `make -f Makefile.linux` with `g++`.
-4. **C++ Compilation**: Compiles all engine sources into the executable (and synchronizes it both in `CppCore/` and at the project root).
-5. **Desktop Studio Launch**: Starts `arestrix`, opening the standalone Arestrix Studio window with bidirectional RPC bindings.
+## Acknowledgements
 
-You can also build directly, without Python:
+Arestrix builds on the work of many open-source projects:
 
-```powershell
-# Windows (Developer Command Prompt for VS)
-cd CppCore
-nmake -f Makefile                    # C++23 (/std:c++latest)
-nmake -f Makefile STD=/std:c++20     # C++20 compatibility build
-```
-```bash
-# Linux / Ubuntu
-cd CppCore
-make -f Makefile.linux               # C++23 (-std=c++23)
-make -f Makefile.linux STD=c++20     # C++20 compatibility build
-make -f Makefile.linux run           # build + launch
-```
+- **Runtime and rendering:** [Taskflow](https://github.com/taskflow/taskflow) (task DAG engine),
+  [simdjson](https://github.com/simdjson/simdjson) (SIMD JSON), [FastWebUI](https://github.com/frankalcantara/FastWebUI)
+  (a fork of [WebUI](https://github.com/webui-dev/webui); native window and web/RPC bridge),
+  [SQLite](https://sqlite.org) (embedded persistence) and [cpp-httplib](https://github.com/yhirose/cpp-httplib)
+  (gateway HTTP server).
+- **Studio:** [Monaco Editor](https://github.com/microsoft/monaco-editor) (code editor),
+  [i18next](https://github.com/i18next/i18next) (internationalization), [Inter](https://github.com/rsms/inter)
+  (typography), [lucide](https://lucide.dev) (icons), [three.js](https://threejs.org),
+  [troika-three-text](https://github.com/protectwise/troika) and
+  [@hpcc-js/wasm](https://github.com/hpcc-systems/hpcc-js-wasm) (3D canvas and Graphviz/WASM).
+- **AI and compression:** [ONNX Runtime](https://github.com/microsoft/onnxruntime) and
+  [DirectML](https://github.com/microsoft/DirectML) power optional prose compression on CPU and GPU;
+  [Kompress-v2-base](https://huggingface.co/chopratejas/kompress-v2-base) and
+  [ModernBERT-base](https://huggingface.co/answerdotai/ModernBERT-base) provide the compressor and its
+  encoder; [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp) is the optional local runtime.
+- **Security:** [NVIDIA SkillSpector](https://github.com/NVIDIA/SkillSpector) and
+  [Cloudflare security-audit-skill](https://github.com/cloudflare/security-audit-skill) inform the
+  Arestrix Skill Guard.
 
-> Environment overrides for `dev.py`: `ARESTRIX_STD` (Linux, e.g. `c++20`) and `ARESTRIX_STD_MSVC` (Windows, e.g. `/std:c++20`).
+The official Windows installer bundles ONNX Runtime and DirectML. The Kompress weights and the local
+runtime are downloaded on demand after the user accepts their licenses; Arestrix does not redistribute
+the weights. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and
+[`third_party/`](third_party/README.md) for versions, roles and licenses.
 
-💡 **Instant Quick Launch (When Already Built):**  
-If the executable and `dist/index.html` are already compiled, you can launch the app directly from either the project root or `CppCore`:
-```bash
-# Windows (PowerShell)              # Linux
-.\arestrix.exe                      ./arestrix
-```
-*(Or simply double-click `arestrix.exe` directly in Windows Explorer).*
+## Contact
 
-> **Linux status:** the build, the WebUI window, the host-process sandbox driver, the stdio MCP transport and the folder picker (`zenity`/`kdialog`) are supported. Windows with MSVC remains the primary target platform.
->
-> **Working directory:** Arestrix starts every folder browser (Pi import, subdirectory listing, known Pi projects) in the folder where it is running; there are no hard-coded paths.
+- General, commercial and conduct matters: [contact@arestrix.com](mailto:contact@arestrix.com)
+- Security reports: follow [SECURITY.md](SECURITY.md) and use GitHub private reporting first.
+- Technical questions: [GitHub Discussions](https://github.com/frankalcantara/Arestrix/discussions)
 
----
+## License
 
-#### Mode 2: Web Studio Development Mode (Vite Hot-Module Replacement)
-
-If you are editing the Three.js 2.5D canvas, shaders, UI modais, or styling and want instantaneous Hot-Module Replacement (HMR) inside your browser:
-
-```powershell
-npm run dev
-```
-
-- Opens the Vite development server at `http://localhost:5173/`.
-- **Supported in Web Mode**: Visual DAG editing, 2.5D camera pan/zoom, subflow breadcrumbs, C++ Taskflow code preview, and JSON graph export/import.
-- *Note:* Native Windows OS subprocess execution, direct MSVC compilation (`cl.exe`), and live stdio MCP process spawning require the native C++ backend (Mode 1).
-
----
-
-#### Mode 3: Automated Unit Test Suite (Vitest)
-
-To run the complete test suite verifying DAG validation, reversible editing history, agent settings inheritance, live streaming telemetry, batch resume engine, memory architecture, and MCP protocol integration:
-
-```powershell
-npm test
-```
-
-**Test Coverage Summary (16 test suites, 77 tests, all passing):**
-- `tests/graph-validation.spec.ts`: Topological sorting, DFS cycle checks, feedback loops, conditional branches.
-- `tests/history-undo-redo.spec.ts`: Command Pattern undo/redo stack (`Ctrl+Z` / `Ctrl+Y`) and parameter mutations.
-- `tests/subflow-hierarchy.spec.ts`: Nested subflow drill-down, parent graph isolation, and breadcrumb navigation.
-- `tests/agent-templates.spec.ts`: Template catalogue, dynamic parameter binding, and custom lambda generation.
-- `tests/agent-settings-inheritance.spec.ts`: Pipeline global defaults cascading, per-node overrides, and tool configuration.
-- `tests/agent-telemetry.spec.ts`: Real-time streaming thinking accumulation, tool execution events, and 429 rate-limit backoff.
-- `tests/batch-resume-engine.spec.ts`: Atomic checkpoint state files, physical artifact filesystem validation, and auto-recovery.
-- `tests/agent-memory-config.spec.ts`: Heterogeneous memory architecture, opt-in rules (default disabled), ephemeral RAM vs. persistent disk, and project-level scoping.
-- `tests/mcp-protocol.spec.ts`: Model Context Protocol server configuration, stdio/sse transports, tool assignment, and undo/redo support.
-- `tests/project-management.spec.ts`: Multi-project workspace isolation, manifest schema validation, MRU history, and memory scope separation.
-- `tests/office-ribbon-interface.spec.ts`: Microsoft Office Fluent Ribbon interface, Backstage View, QAT shortcuts, and connector ingestion (Pi, Claude, OpenAI, Hermes, Excel).
-- `tests/pi-project-importer.spec.ts`: Scanner nativo de projetos Pi, importação dinâmica de agentes, habilidades e orquestração Taskflow C++20.
-- `tests/generic-pi-import.spec.ts`: Importação genérica de projetos Pi e Modelo Padrão de Inteligência.
-- `tests/pi-modal-tabs.spec.ts`: Navegação em abas do modal de importação Pi.
-- `tests/skills-and-concurrency.spec.ts`: Topologia concorrente (fork/join) e ingestão de skills.
-- `tests/office-workspace-interface.spec.ts`: Design system Office/Visio do workspace.
-
----
-
-#### Mode 4: Standalone Frontend Build
-
-To compile only the frontend assets into production distribution files:
-
-```powershell
-npm run build
-```
-- Compiles TypeScript and packages all CSS and assets into a singlefile inlined `dist/index.html` consumed by the native Arestrix executable.
-
----
-
-## 🔧 Language Standard: C++23 / C++20
-
-| Component | Standard | Notes |
-| :--- | :--- | :--- |
-| **Arestrix backend** (`CppCore/`) | **C++23** by default, **C++20 compatible** | Code must compile under both. Do not rely on C++23-only features without a fallback. |
-| **Generated pipelines** (`Output/`) | **C++20** | Taskflow requires C++20; generated `main.cpp`, CMake, Makefile and MSVC scripts target C++20. |
-
-Select the standard at build time: `STD=c++20` (GCC/`Makefile.linux`) or `STD=/std:c++20` (MSVC/`Makefile`). MSVC has no stable `/std:c++23` yet, so the default is `/std:c++latest` (`/std:c++23preview` on VS 2022 17.13+).
-
----
-
-## 🧩 Taskflow Node Mapping
-
-Arestrix maps visual graph nodes directly to native **Taskflow** primitives:
-
-| Node Type | Color / Badge | Taskflow Semantic | Purpose in Concurrent Pipeline |
-| :--- | :--- | :--- | :--- |
-| **Static Task** | Blue (`#3B82F6`) | `tf::Task (taskflow.emplace([](){}))` | Deterministic compute tasks and background workers. |
-| **Condition Task** | Orange (`#FF7828`) | `tf::Task (returns int branch)` | Stochastic decisions, convergence checks, and feedback loops. |
-| **Subflow Task** | Purple (`#8B5CF6`) | `tf::Task (accepts tf::Subflow&)` | Dynamic graph decomposition at runtime with child subgraphs. |
-| **Module Task** | Green (`#10B981`) | `tf::Task (tf.composed_of(...))` | Reusable, modular task subgraphs. |
-| **Critical Section**| Cyan (`#06B6D4`) | `tf::CriticalSection (acquire/release)` | Mutex-guarded atomic sections across concurrent threads. |
-| **Agent Task** | Indigo (`#6366F1`) | `tf::Task (Sandbox / MicroVM)` | Autonomous Code Mode agent with isolated VM, multi-provider model routing, and artifact validation. |
-| **Fork / Join** | — | `tf::Task` (dispatcher / barrier) | Concurrent dispatch and synchronization barrier between parallel branches (the generator emits a dispatcher / barrier task that reports the real number of parallel branches; ordering comes from `precede()` edges). |
-
----
-
-## 🏛️ Modern Architecture: Office Ribbon, Workspaces & Ingestion
-
-Arestrix includes enterprise-grade desktop UX and model ingestion capabilities:
-
-1. **Microsoft Office Ribbon UI Standard (Fase Concluída ✅)**:
-   - Modern Ribbon bar with functional tabs (*Arquivo / Backstage*, *Página Inicial*, *Inserir*, *Agentes & Tools*, *Conectores & Importação*, *Dados & Memória*, *Execução & Lote*).
-   - Chunked tool groups with bottom labels, Quick Access Toolbar (Save, Undo, Redo, Run F5), and clean soft-neomorphic badges strictly respecting the zero text-shadow rule.
-   - Quick search / Tell-Me box (*"💡 O que você deseja fazer?"*) and Ribbon auto-collapse shortcut (`Ctrl+F1`).
-
-2. **Project Governance & Workspace Encapsulation (Fase Concluída ✅)**:
-   - First-class Project entities with native C++20 backend management (`arestrix.project.json`).
-   - Strict isolation of memory namespaces (Blackboard / Semantic Lessons), sandboxes, working directories, and pipelines per workspace.
-   - Recent projects MRU management and 3-tab Project Manager Hub.
-
-3. **External AI Assistant & Spreadsheet Ingestion Engine (Phases 15 to 20)**:
-   - **Pi Agent Real Project & CLI Ingestion (Fase Concluída ✅ 🎯)**:
-     - 1-Clique para importar projetos locais do Pi CLI com varredura dinâmica de qualquer repositório.
-     - Scanner C++ nativo e TS que inspeciona `.pi/settings.json`, habilidades em `.agents/*/SKILL.md`, `plano.md` e checkpoints em `pipeline-state.json`.
-     - Síntese visual imediata de pipeline Taskflow C++20: Agentes autônomos, ferramentas MCP e validação física de artefatos.
-   - **Claude (Anthropic)**: XML structured prompt and artifact conversion.
-   - **OpenAI (ChatGPT / Assistants)**: Export threads and tools mapping.
-   - **Hermes (Nous Research)**: Scratchpad logic for local offline microVMs.
-   - **Excel Modernization Engine** *(em desenvolvimento 🚧)*: the ribbon/modal entry point exists, but today it only synthesizes a fixed 4-agent demo graph. Real `.xlsx` parsing (sheets/ranges as graph nodes) is the next planned feature.
-
----
-
-## 📜 License
-
-MIT License. Designed and developed with passion and AI collaboration.
+Released under the [MIT License](LICENSE). Free for commercial and academic use.

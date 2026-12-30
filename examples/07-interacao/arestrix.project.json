@@ -1,0 +1,69 @@
+{
+  "projectId": "exemplo-interacao",
+  "name": "Exemplo 7 - Interação Humana",
+  "description": "Um formulário de interação humana responde no fluxo e entrega o resultado",
+  "version": "1.0.0",
+  "createdAt": "2026-10-23T00:00:00Z",
+  "updatedAt": "2026-10-23T00:00:00Z",
+  "rootPath": ".",
+  "database": {
+    "type": "sqlite",
+    "filePath": "storage/database.sqlite",
+    "url": ""
+  },
+  "environment": {},
+  "globalDefaults": {
+    "model": {
+      "provider": "deepseek",
+      "model": "deepseek-flash",
+      "skillPath": "",
+      "promptTemplate": ""
+    },
+    "sandbox": {
+      "isolationLevel": "host_direct",
+      "network": "egress_llm_only",
+      "maxMemoryMB": 512,
+      "timeoutSeconds": 180,
+      "readOnlyMounts": [],
+      "readWriteMounts": []
+    },
+    "codeMode": {
+      "allowedTools": [
+        "read",
+        "write"
+      ],
+      "customScripts": []
+    },
+    "memory": {
+      "allowedKeys": [],
+      "contextBudgetTokens": 800,
+      "domains": [],
+      "enabled": true,
+      "gate": {
+        "mode": "enforce",
+        "provider": "jev",
+        "model": "jev-latest",
+        "maxSearches": 2,
+        "minConfidence": 0.6,
+        "fallback": "brief",
+        "maxBriefChars": 1200
+      },
+      "mode": "consult",
+      "persistent": false,
+      "readBlackboard": false,
+      "recordLessons": false,
+      "semanticLessons": false,
+      "writeBlackboard": false,
+      "writeKeys": []
+    }
+  },
+  "pipelines": [
+    {
+      "id": "main",
+      "name": "Pipeline Principal",
+      "file": "pipelines/main.json",
+      "isPrimary": true,
+      "description": "Interacao humana no fluxo com resposta scriptada"
+    }
+  ]
+}

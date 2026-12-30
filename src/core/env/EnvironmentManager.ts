@@ -21,6 +21,32 @@ export interface IEnvKeyGuidance {
   guiInstructions: string[];
 }
 
+/**
+ * Padrão aceito para valores de environment em manifestos e configs MCP: apenas referências a
+ * variáveis de ambiente (${NOME}, %NOME% ou $NOME). Valor literal (um segredo digitado) nunca é
+ * gravado em arquivo nem em localStorage — espelha a regra do scripts/check-secrets.mjs.
+ */
+const ENV_REF_RE = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$|^%[A-Za-z_][A-Za-z0-9_]*%$|^\$[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Mantém apenas as entradas que são referências a variáveis de ambiente (ou vazias). Entradas com
+ * valor literal são descartadas para nunca persistirem segredos em disco ou localStorage.
+ */
+export function sanitizeEnvReferences(env: Record<string, string> | null | undefined): Record<string, string> {
+  if (!env || typeof env !== 'object') return {};
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (trimmed.length === 0 || ENV_REF_RE.test(trimmed)) {
+      out[key] = trimmed;
+    } else {
+      console.warn(`[EnvironmentManager] "${key}" descartada da persistencia: somente referencias de variaveis de ambiente (\${NOME}) sao gravadas.`);
+    }
+  }
+  return out;
+}
+
 export class EnvironmentManager {
   private static instance: EnvironmentManager;
 
@@ -98,7 +124,7 @@ export class EnvironmentManager {
       g.__ARESTRIX_RUNTIME_ENV__[keyName] = cleanValue;
     } catch {}
 
-    // 1. Tenta gravar via C++ WebUI (executa setx de usuário no Windows)
+    // 1. Tenta gravar via C++ WebUI (Registro do usuário no Windows / ~/.config/arestrix no Linux, sem shell)
     try {
       if (typeof window !== 'undefined' && (window as any).webui && (window as any).webui.call) {
         const payload = JSON.stringify({ key: keyName, value: cleanValue });
@@ -111,19 +137,26 @@ export class EnvironmentManager {
       console.warn('[EnvironmentManager] Falha ao gravar variável no SO via WebUI:', e);
     }
 
-    // 2. Se rodando em Node.js com child_process disponível
-    try {
-      if (typeof process !== 'undefined' && process.platform === 'win32') {
-        const cpName = 'child_process';
-        const { execSync } = await import(/* @vite-ignore */ cpName);
-        execSync(`setx ${keyName} "${cleanValue}"`, { stdio: 'ignore' });
-        process.env[keyName] = cleanValue;
-        return true;
-      }
-    } catch {
-      // Fallback
-    }
+    return false;
+  }
 
+  /**
+   * Remove uma variável do processo atual e da configuração do usuário.
+   */
+  public async clearEnvVar(keyName: string): Promise<boolean> {
+    if (!keyName) return false;
+    try {
+      const g = (typeof window !== 'undefined' ? window : globalThis) as any;
+      if (g && g.__ARESTRIX_RUNTIME_ENV__) delete g.__ARESTRIX_RUNTIME_ENV__[keyName];
+    } catch {}
+    try {
+      if (typeof window !== 'undefined' && (window as any).webui && (window as any).webui.call) {
+        const res = await (window as any).webui.call('clear_env_var', keyName);
+        return res === true || res === 'true';
+      }
+    } catch (e) {
+      console.warn('[EnvironmentManager] Falha ao remover variável do SO via WebUI:', e);
+    }
     return false;
   }
 
@@ -136,6 +169,7 @@ export class EnvironmentManager {
       OPENAI_API_KEY: 'OpenAI (GPT-4o / O1)',
       ANTHROPIC_API_KEY: 'Anthropic (Claude 3.5 Sonnet)',
       GEMINI_API_KEY: 'Google Gemini (Gemini 2.0 Flash)',
+      MISTRAL_API_KEY: 'Mistral AI (Large / Codestral)',
       GROQ_API_KEY: 'Groq Cloud LPU'
     };
 

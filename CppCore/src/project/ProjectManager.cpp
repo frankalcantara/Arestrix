@@ -1,11 +1,6 @@
-#include <mutex>
-#include <filesystem>
-#include <vector>
-#include <string>
-#include <ctime>
 #include "ProjectManager.hpp"
-#include "../memory/AgentBlackboard.hpp"
-#include "../memory/SemanticMemoryEngine.hpp"
+#include "MemoryDatabaseGuard.hpp"
+#include "util/Json.hpp"
 #include <fstream>
 #include <iostream>
 #include <chrono>
@@ -34,11 +29,36 @@ ProjectManager& ProjectManager::getInstance() {
 
 ProjectManager::ProjectManager() {
     loadRecentProjectsFromDisk();
-    ensureDefaultProject();
+    bool loaded = false;
+    if (!recentProjects_.empty()) {
+        const auto& recent = recentProjects_.front();
+        std::string targetPath = !recent.manifestPath.empty() ? recent.manifestPath : recent.rootPath;
+        if (targetPath.empty()) targetPath = recent.projectId;
+        loaded = loadProject(targetPath);
+    }
+    if (!loaded) {
+        ensureDefaultProject();
+    }
 }
 
 void ProjectManager::ensureDefaultProject() {
     if (currentProject_.projectId.empty()) {
+        std::filesystem::path localManifest = std::filesystem::current_path() / "arestrix.project.json";
+        if (std::filesystem::exists(localManifest)) {
+            try {
+                std::ifstream f(localManifest);
+                if (f.is_open()) {
+                    taskforge::Json j = taskforge::jsonutil::parseStream(f);
+                    ProjectManifest manifest = j.get<ProjectManifest>();
+                    if (!manifest.projectId.empty() && manifest.projectId != "default-workspace") {
+                        manifest.rootPath = std::filesystem::current_path().string();
+                        currentProject_ = manifest;
+                        return;
+                    }
+                }
+            } catch (...) {}
+        }
+
         currentProject_.projectId = "default-workspace";
         currentProject_.name = "Workspace Padrão";
         currentProject_.version = "1.0.0";
@@ -64,7 +84,8 @@ bool ProjectManager::createProject(ProjectManifest manifest) {
     }
 
     if (manifest.rootPath.empty()) {
-        std::filesystem::path defaultDir = std::filesystem::current_path() / "projects" / manifest.projectId;
+        std::string dirName = manifest.name.empty() ? manifest.projectId : manifest.name;
+        std::filesystem::path defaultDir = std::filesystem::current_path() / "projects" / dirName;
         manifest.rootPath = defaultDir.string();
     }
 
@@ -94,7 +115,7 @@ bool ProjectManager::createProject(ProjectManifest manifest) {
         // Cria o arquivo inicial de pipeline vazio se nao existir
         std::filesystem::path mainFile = root / "pipelines" / "main.json";
         if (!std::filesystem::exists(mainFile)) {
-            nlohmann::json emptyPipeline = {
+            taskforge::Json emptyPipeline = {
                 {"version", "1.0.0"},
                 {"metadata", {
                     {"graphName", manifest.name},
@@ -102,19 +123,23 @@ bool ProjectManager::createProject(ProjectManifest manifest) {
                     {"description", manifest.description},
                     {"targetStandard", "C++20"}
                 }},
-                {"nodes", nlohmann::json::array()},
-                {"edges", nlohmann::json::array()}
+                {"nodes", taskforge::Json::array()},
+                {"edges", taskforge::Json::array()}
             };
             std::ofstream f(mainFile);
             if (f.is_open()) f << emptyPipeline.dump(2);
         }
     }
 
-    // Grava o manifesto arestrix.project.json
+    // Grava o manifesto arestrix.project.json. No disco, rootPath fica ".": o manifesto mora na propria raiz
+    // do projeto e nunca deve carregar caminho absoluto de maquina (portabilidade e privacidade). Em memoria,
+    // manifest.rootPath continua como veio (absoluto ou relativo) para todas as operacoes.
     std::filesystem::path manifestPath = root / "arestrix.project.json";
     std::ofstream mf(manifestPath);
     if (!mf.is_open()) return false;
-    nlohmann::json j = manifest;
+    ProjectManifest written = manifest;
+    written.rootPath = ".";
+    taskforge::Json j = written;
     mf << j.dump(2);
     mf.close();
 
@@ -129,8 +154,11 @@ bool ProjectManager::createProject(ProjectManifest manifest) {
     item.lastOpened = nowStr;
     addRecentProject(item);
 
-    // Sincroniza escopo nos motores de memória
-    taskforge::memory::AgentBlackboard::getInstance().clearSession(manifest.projectId);
+    std::string integrityErr;
+    MemoryDatabaseGuard::quarantineIfCorrupt(manifest.rootPath, integrityErr);
+    if (!integrityErr.empty()) {
+        std::cerr << "[ProjectManager] Aviso na integridade do banco de memoria: " << integrityErr << "\n";
+    }
 
     std::cout << "[ProjectManager] Projeto '" << manifest.name << "' (" << manifest.projectId << ") criado em: " << manifest.rootPath << "\n";
     return true;
@@ -149,6 +177,17 @@ bool ProjectManager::loadProject(const std::string& pathOrDir) {
     }
 
     if (!std::filesystem::exists(manifestPath)) {
+        std::filesystem::path inProjects = std::filesystem::current_path() / "projects" / pathOrDir;
+        if (std::filesystem::is_directory(inProjects)) {
+            if (std::filesystem::exists(inProjects / "arestrix.project.json")) {
+                manifestPath = inProjects / "arestrix.project.json";
+            } else if (std::filesystem::exists(inProjects / "taskforge.project.json")) {
+                manifestPath = inProjects / "taskforge.project.json";
+            }
+        }
+    }
+
+    if (!std::filesystem::exists(manifestPath)) {
         std::cerr << "[ProjectManager] Arquivo de manifesto nao encontrado: " << manifestPath.string() << "\n";
         return false;
     }
@@ -157,8 +196,7 @@ bool ProjectManager::loadProject(const std::string& pathOrDir) {
     if (!f.is_open()) return false;
 
     try {
-        nlohmann::json j;
-        f >> j;
+        taskforge::Json j = taskforge::jsonutil::parseStream(f);
         ProjectManifest manifest = j.get<ProjectManifest>();
         manifest.rootPath = manifestPath.parent_path().string();
         manifest.updatedAt = getCurrentIsoTime();
@@ -173,6 +211,12 @@ bool ProjectManager::loadProject(const std::string& pathOrDir) {
         item.manifestPath = manifestPath.string();
         item.lastOpened = manifest.updatedAt;
         addRecentProject(item);
+
+        std::string integrityErr;
+        MemoryDatabaseGuard::quarantineIfCorrupt(manifest.rootPath, integrityErr);
+        if (!integrityErr.empty()) {
+            std::cerr << "[ProjectManager] Aviso na integridade do banco de memoria: " << integrityErr << "\n";
+        }
 
         std::cout << "[ProjectManager] Projeto '" << manifest.name << "' carregado com sucesso.\n";
         return true;
@@ -192,7 +236,10 @@ bool ProjectManager::saveProject(const ProjectManifest& manifest) {
 
     std::ofstream mf(manifestPath);
     if (!mf.is_open()) return false;
-    nlohmann::json j = currentProject_;
+    // No disco, rootPath fica "." (relativo a propria pasta do manifesto); em memoria continua absoluto.
+    ProjectManifest written = currentProject_;
+    written.rootPath = ".";
+    taskforge::Json j = written;
     mf << j.dump(2);
     mf.close();
 
@@ -234,7 +281,7 @@ bool ProjectManager::addRecentProject(const RecentProjectItem& item) {
 bool ProjectManager::removeRecentProject(const std::string& projectId) {
     std::lock_guard<std::mutex> lock(mutex_);
     for (auto it = recentProjects_.begin(); it != recentProjects_.end(); ++it) {
-        if (it->projectId == projectId) {
+        if (it->projectId == projectId || it->rootPath == projectId || it->manifestPath == projectId) {
             recentProjects_.erase(it);
             saveRecentProjectsToDisk();
             return true;
@@ -262,8 +309,7 @@ void ProjectManager::loadRecentProjectsFromDisk() {
     }
 
     try {
-        nlohmann::json j;
-        f >> j;
+        taskforge::Json j = taskforge::jsonutil::parseStream(f);
         if (j.is_array()) {
             recentProjects_ = j.get<std::vector<RecentProjectItem>>();
         }
@@ -272,7 +318,7 @@ void ProjectManager::loadRecentProjectsFromDisk() {
 
 void ProjectManager::saveRecentProjectsToDisk() const {
     try {
-        nlohmann::json j = recentProjects_;
+        taskforge::Json j = recentProjects_;
         std::ofstream f(recentProjectsFilePath_);
         if (f.is_open()) {
             f << j.dump(2);

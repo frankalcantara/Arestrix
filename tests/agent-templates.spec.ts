@@ -155,4 +155,163 @@ describe('Fase 4: Catalogo de Templates de Agentes & Sistema de Plugins Dinamico
       expect(parsed.length).toBeGreaterThanOrEqual(6);
     });
   });
+
+  describe('4. Agentes prontos e round-trip de agentSettings', () => {
+    it('deve listar agentes embutidos na categoria Agentes', () => {
+      const agent = registry.getTemplate('agent_document_analyst');
+      expect(agent).toBeDefined();
+      expect(agent?.taskType).toBe('agent');
+      expect(agent?.category).toBe('Agentes');
+      expect(agent?.agentSettings?.model?.promptTemplate).toContain('analista');
+      expect(agent?.agentSettings?.skills?.length).toBe(1);
+    });
+
+    it('deve preservar agentSettings ao instanciar e isolar o template', () => {
+      const node = registry.instantiateNode('agent_document_analyst', 'Meu_Analista');
+      expect(node.type).toBe('agent');
+      expect(node.presetId).toBe('agent_document_analyst');
+      expect(node.presetLocked).toBe(true);
+      expect(node.agentSettings?.model?.promptTemplate).toContain('analista');
+      expect(node.agentSettings?.skills?.[0]?.id).toBe('builtin-document-analysis');
+
+      node.agentSettings!.model!.promptTemplate = 'prompt alterado';
+      expect(registry.getTemplate('agent_document_analyst')?.agentSettings?.model?.promptTemplate)
+        .not.toBe('prompt alterado');
+    });
+
+    it('deve salvar um agente customizado com configuração completa e detectar duplicata', () => {
+      const node = registry.instantiateNode('agent_content_reviewer', 'Revisor_Custom');
+      node.agentSettings!.model!.promptTemplate = 'Prompt específico do revisor customizado';
+
+      const saved = registry.saveNodeAsTemplate(node);
+      expect(saved.status).toBe('created');
+      if (saved.status !== 'created') return;
+      expect(saved.template.category).toBe('Agentes');
+      expect(saved.template.presetLocked).toBe(true);
+      expect(saved.template.agentSettings?.model?.promptTemplate).toBe('Prompt específico do revisor customizado');
+
+      const restored = registry.instantiateNode(saved.template.id, 'Revisor_Restaurado');
+      expect(restored.presetLocked).toBe(true);
+      expect(restored.agentSettings?.model?.promptTemplate).toBe('Prompt específico do revisor customizado');
+      expect(restored.agentSettings?.skills?.length).toBe(1);
+
+      expect(registry.saveNodeAsTemplate({ ...node, id: 'outro_agente' }).status).toBe('duplicate');
+      registry.unregisterTemplate(saved.template.id);
+    });
+
+    it('deve exportar e importar agentSettings sem perder a configuração', () => {
+      const json = registry.exportTemplateAsJSON('agent_research_synthesizer');
+      expect(json).not.toBeNull();
+      const serialized = JSON.parse(json!);
+      expect(serialized.agentSettings?.model?.promptTemplate).toContain('pesquisador');
+
+      const importedJson = JSON.stringify({ ...serialized, id: 'imported_research_agent' });
+      const result = registry.importTemplatesFromJSON(importedJson);
+      expect(result.success).toBe(1);
+      const imported = registry.instantiateNode('imported_research_agent', 'Pesquisador_Importado');
+      expect(imported.type).toBe('agent');
+      expect(imported.customLambdaBody).toBe('');
+      expect(imported.presetLocked).toBe(true);
+      expect(imported.agentSettings?.model?.promptTemplate).toContain('pesquisador');
+      registry.unregisterTemplate('imported_research_agent');
+    });
+
+    it('deve empacotar um pipeline como agente visual e preservar o grafo', () => {
+      graph.addNode({
+        id: 'a',
+        label: 'Entrada',
+        type: 'agent',
+        position: { x: 0, y: 0 },
+        inputs: [{ id: 'a_in', name: 'in', direction: 'input', type: 'flow' }],
+        outputs: [{ id: 'a_out', name: 'out', direction: 'output', type: 'flow' }],
+        parameters: {}
+      });
+      graph.addNode({
+        id: 'b',
+        label: 'Saída',
+        type: 'output',
+        position: { x: 200, y: 0 },
+        inputs: [{ id: 'b_in', name: 'data_in', direction: 'input', type: 'data' }],
+        outputs: [{ id: 'b_out', name: 'out', direction: 'output', type: 'flow' }],
+        parameters: {}
+      });
+      graph.createEdge('a', 'a_out', 'b', 'b_in');
+
+      const pipeline = registry.saveGraphAsPipelineTemplate(graph, 'Pipeline de Teste');
+      expect(pipeline.assetKind).toBe('pipeline');
+      expect(pipeline.taskType).toBe('subflow');
+      expect(pipeline.presentation).toBe('agent');
+      expect(pipeline.presetLocked).toBe(true);
+      expect(pipeline.pipelineInterface?.input.name).toBe('Entrada');
+      expect(pipeline.pipelineInterface?.outputs[0]?.name).toBe('Saída');
+      expect(pipeline.childGraph?.nodes?.length).toBe(2);
+
+      const serialized = JSON.parse(registry.exportTemplateAsJSON(pipeline.id)!);
+      expect(serialized.assetKind).toBe('pipeline');
+      expect(serialized.childGraph.nodes.length).toBe(2);
+      expect(serialized.pipelineInterface.outputs[0].name).toBe('Saída');
+      expect(serialized.presentation).toBe('agent');
+
+      const imported = registry.importTemplatesFromJSON(JSON.stringify({
+        ...serialized,
+        id: 'imported_pipeline_agent'
+      }));
+      expect(imported.success).toBe(1);
+      const template = registry.getTemplate('imported_pipeline_agent');
+      expect(template?.assetKind).toBe('pipeline');
+      expect(template?.childGraph?.nodes?.length).toBe(2);
+      registry.unregisterTemplate('imported_pipeline_agent');
+    });
+
+    it('deve importar um pipeline de outro projeto e rejeitar JSON estruturalmente inválido', () => {
+      graph.addNode({
+        id: 'x',
+        label: 'Agente',
+        type: 'agent',
+        position: { x: 0, y: 0 },
+        inputs: [],
+        outputs: [],
+        parameters: {}
+      });
+      const imported = registry.importGraphAsPipelineTemplate(graph.toJSON(), 'Pipeline Externo');
+      expect(imported.assetKind).toBe('pipeline');
+      expect(imported.name).toBe('Pipeline Externo');
+      expect(imported.childGraph?.nodes?.length).toBe(1);
+      registry.unregisterTemplate(imported.id);
+
+      expect(() => registry.importGraphAsPipelineTemplate({} as any, 'Inválido'))
+        .toThrow(/nodes e edges/);
+
+      const withCall = graph.toJSON();
+      withCall.edges.push({ id: 'call-1', sourceNodeId: 'x', sourcePortId: 'x_out', targetNodeId: 'x', targetPortId: 'x_in', kind: 'call' });
+      const callPipeline = registry.importGraphAsPipelineTemplate(withCall, 'Com chamada');
+      expect(callPipeline.assetKind).toBe('pipeline');
+      expect(callPipeline.childGraph?.edges?.some(edge => edge.kind === 'call')).toBe(true);
+      registry.unregisterTemplate(callPipeline.id);
+
+      const withNested = graph.toJSON();
+      withNested.nodes.push({
+        id: 'nested', label: 'Nested', type: 'subflow', position: { x: 0, y: 0 },
+        inputs: [], outputs: [], parameters: {},
+        childGraph: { version: '1.0.0', metadata: {} as any, nodes: [{ id: 'inner' } as any], edges: [] }
+      });
+      const nestedPipeline = registry.importGraphAsPipelineTemplate(withNested, 'Com subflow');
+      expect(nestedPipeline.assetKind).toBe('pipeline');
+      expect(nestedPipeline.childGraph?.nodes?.some(node => node.type === 'subflow')).toBe(true);
+      registry.unregisterTemplate(nestedPipeline.id);
+    });
+  });
+});
+
+describe('Salvar vértice como template', () => {
+  it('inclui uma vez e rejeita vértice equivalente', async () => {
+    const { AgentTemplateRegistry } = await import('../src/core/templates/AgentTemplateRegistry.ts');
+    const reg = new AgentTemplateRegistry();
+    const node = reg.instantiateNode('cuda_kernel_agent', 'MeuKernel', 0, 0);
+    expect(reg.saveNodeAsTemplate(node).status).toBe('duplicate');
+
+    const custom = { ...node, label: 'Meu', customLambdaBody: '// custom\nstd::cout << "Meu";' };
+    expect(reg.saveNodeAsTemplate(custom).status).toBe('created');
+    expect(reg.saveNodeAsTemplate({ ...custom, id: 'outro' }).status).toBe('duplicate');
+  });
 });
