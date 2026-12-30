@@ -2122,8 +2122,7 @@ void ui_list_drives(webui::window::event* e) {
 void ui_list_subdirectories(webui::window::event* e) {
     try {
         std::string dirPath = e->get_string();
-        if (dirPath.empty()) dirPath = "C:/Projetos";
-        std::filesystem::path p(dirPath);
+        std::filesystem::path p = dirPath.empty() ? std::filesystem::current_path() : std::filesystem::path(dirPath);
         taskforge::Json j = taskforge::Json::array();
         if (std::filesystem::exists(p) && std::filesystem::is_directory(p)) {
             std::vector<std::pair<std::string, std::string>> dirs;

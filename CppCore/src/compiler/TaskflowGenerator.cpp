@@ -1084,6 +1084,21 @@ std::string TaskflowGenerator::generateSource(const core::Graph& graph, const st
                   "stream.synchronize();\n"
                   "std::osyncstream(std::cout) << \"[CUDA] Grafo GPU executado.\\n\";"
                 : node.customLambdaBody;
+        } else if (node.type == core::TaskflowNodeType::Fork || node.type == core::TaskflowNodeType::Join) {
+            // Fork: despachante (suas arestas de saida iniciam ramos paralelos no executor).
+            // Join: barreira (so executa depois que todos os predecessores terminam, garantido por precede()).
+            const bool isFork = node.type == core::TaskflowNodeType::Fork;
+            size_t branches = 0;
+            for (const auto* e : edges) {
+                if (!e || e->isFeedbackLoop) continue;
+                if (isFork ? (e->sourceNodeId == node.id) : (e->targetNodeId == node.id)) ++branches;
+            }
+            body = node.customLambdaBody;
+            if (body.empty()) {
+                body = isFork
+                    ? "std::osyncstream(std::cout) << \"[Fork: " + label + "] Disparando " + std::to_string(branches) + " ramos paralelos.\\n\";"
+                    : "std::osyncstream(std::cout) << \"[Join: " + label + "] Barreira liberada: " + std::to_string(branches) + " ramos sincronizados.\\n\";";
+            }
         } else if (node.type == core::TaskflowNodeType::Subflow || node.type == core::TaskflowNodeType::Module) {
             lambdaHead = lambdaCapture + "(tf::Subflow& sf)";
             body = node.customLambdaBody.empty() ? "(void)sf; // subflow hierarquico" : node.customLambdaBody;
