@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Pre-release identifiers follow SemVer (`2.3.0-beta.2`); the marketing name is **Beta 2.3**.
 
+## [Unreleased]
+
+### Changed
+
+- **Submodules:** i18next `v27.2.17` (`979d0bd`; major release with `fallbackLng`/`returnEmptyString`
+  defaults validated and `src/i18n/index.ts` adapted to the stricter `t()` overloads), simdjson
+  `v5.6.0-6-g347314131` (`347314131`), Taskflow `v4.1.0-51-g2c1e1325` (`2c1e1325`), Tracy
+  `v0.15.1-7-gde70b370` (`de70b370`) and Monaco Editor submodule `0418f243` (npm package remains
+  `0.57.0`). FastWebUI remains at `2.5.0-beta.4` (`a8e95c1`).
+- **Skill references:** NVIDIA SkillSpector updated to `v2.14.0-286-gce871164` (`ce871164`) and
+  Cloudflare security-audit-skill to `ff8913c` after the reference review. `arestrix-skill-guard`
+  now requires exact install-artefact provenance, runtime-generated text coverage, complete scanner
+  coverage and explicit threat-model/untrusted-data handling; the policy lock advances
+  `ruleSetVersion` 3 → 4 and recalculates `policyVersion`, so approved skills are re-audited
+  automatically. Review log, notices and lock updated.
+
+### Security
+
+- Updated the i18next runtime to `v27.2.17`, including the language-code/namespace validation and
+  placeholder security fixes from the 27.x line, and refreshed the SkillSpector reference with the
+  new supply-chain, taint-scope and report-handling rules.
+
 ## [2.10.0] - 2026-11-13
 
 ### Added
@@ -22,9 +44,18 @@ Pre-release identifiers follow SemVer (`2.3.0-beta.2`); the marketing name is **
   CI job now builds and validates the `.deb` on every pull request.
 - Linux install instructions for Debian/Ubuntu in both READMEs and the release
   guide.
+- **Export project** in the Backstage Export screen creates an
+  `<project>.arestrix.zip` archive for backup, transport or sharing. The archive
+  contains the project folder with a top-level folder name, skips runtime
+  (`.arestrix`), Git, builds, dependency caches, databases, model weights,
+  environment files and keys.
 
 ### Changed
 
+- Project folders are now the only save format. The legacy compressed
+  `.arestrix` package was removed from Save As, the Open screen, the file
+  picker and the WebUI file bridge; an old `.arestrix` package can no longer be
+  opened by the Studio.
 - Debian metadata declares `libc6 (>= 2.38)`, `libstdc++6 (>= 13)` and
   `libgcc-s1`, with GTK 3/WebKitGTK 4.1 and a C++ compiler as recommends. The
   builder reads the GLIBC/GLIBCXX symbols referenced by the binaries and
@@ -42,12 +73,79 @@ Pre-release identifiers follow SemVer (`2.3.0-beta.2`); the marketing name is **
   deterministic harness (`scripts/memory_advanced_eval.py`) covering path
   serving, beam traversal, interdomain bridge hypotheses and local/frontier
   routing. Report: `docs/quality/memory-advanced-ab.md`.
+- Corpus derived from the 14 projects under `examples/` and deterministic
+  harness (`scripts/memory_examples_eval.py`), with 3 repetitions per project.
+  It measures path serving, traversal, bridges and routing without changing the
+  original projects. Report: `docs/quality/memory-examples-advanced-ab.md`.
+- Real binary-routing A/B (`scripts/routing_binary_eval.py`) with
+  `deepseek-flash` as the local tier and `deepseek-v4-pro` as the frontier:
+  7 tasks, 2 repetitions, approval 1.000 on all arms, weighted cost 20,444.40
+  for binary vs 27,805.00 for frontier (26.5% lower) and 5.43x the local arm.
+  Quality was tied with the local model. Report:
+  `docs/quality/routing-binary-ab.md`.
+- Real embedding validation with EmbeddingGemma 2 and Qwen3-Embedding-4B on a
+  local OpenAI-compatible endpoint, plus a reproducible quality/latency harness
+  (`scripts/memory_embeddings_eval.py`). On a 16-document corpus,
+  EmbeddingGemma 2 reached recall@1 0.875 and 134 ms p50; Qwen3 at 768 reached
+  0.813 and 8.5 s on CPU. Both passed `embeddings test` and 4/4 reindexing.
+  Report: `docs/quality/memory-embeddings-live.md`.
+- Ready-made agent templates in the Node Library with a dedicated **Agents**
+  category. Agent templates preserve the full `agentSettings` round-trip
+  (prompt, preferred model, memory, skills, tools and validation rules), can be
+  saved to the asset library, and are audited with the agent configuration in
+  the hash. Library agents are inserted as **pre-configured** vertices: they use
+  the normal `agent` runtime but their configuration is read-only in the
+  Inspector, keeping them distinct from the editable agent vertices. A
+  pre-configured agent can be duplicated into an editable derived vertex without
+  changing the library preset. The first built-ins are the Document Analyst,
+  Content Reviewer and Research Synthesizer. Custom templates can be deleted
+  from the library and the full-agent preset now asks for confirmation before
+  replacing the graph.
+- Pipeline/project composition as a library asset. From the **Agents** section,
+  the current pipeline can be saved to the library, another project's
+  `pipelines/*.json` can be imported, or a project folder can be selected and
+  its `pipelines/main.json` is used; importing it creates one visible vertex
+  with the `agent` presentation backed by a hidden internal subflow. The runtime
+  keeps using the existing call/subflow mechanism, so the canvas shows an agent
+  while the graph remains a pipeline internally. Pipeline assets now have their
+  own library kind (`pipeline`) instead of overloading `agent-template`; the
+  visible agent exposes a named pipeline input and the output names extracted
+  from the packaged pipeline's output vertices, without revealing the internal
+  call/subflow. The pipeline subflow now returns a structured JSON result and
+  `runFlowCall` writes one file per named output (`.arestrix/out/<node>.<output>.txt`)
+  in addition to the combined result. The visible agent also supports named,
+  typed pipeline parameters (text, number, boolean and list); they are sent as a
+  JSON object alongside the primary input. Packaged pipelines may now contain
+  nested subflows and internal call edges: the generator emits prefixed native
+  functions and namespaces recursively, with a maximum nesting depth.
+- Library asset versioning and updates. Saving changed content under the same
+  asset keeps its identity and bumps the patch version, recording the previous
+  release in `history` and a `changelog` note. Vertices inserted from a library
+  keep `librarySource` (`libraryId`, `assetId`, `hash`, `version`); when the asset
+  hash changes, the Inspector shows the old and new versions and an **Update from
+  library** action. Updating a composed pipeline replaces the visible interface,
+  reconciles typed parameters, rebuilds output ports and updates the hidden
+  internal subflow in one undoable command, without touching the library asset.
+  The library picker lists the release history, and **Publish version** saves the
+  current pipeline as a new version of an existing editable pipeline asset.
+- Library license and commercial-entitlement foundation. GitHub sources now
+  normalize SPDX aliases and validate the manifest license against a normalized
+  allowlist (including expressions such as `MIT OR Apache-2.0`). Assets created
+  by the user normalize their declared license. Assets can declare an optional
+  `access.requiresEntitlement` policy; offline entitlements are Ed25519-signed
+  claims verified with WebCrypto, and `LibraryService.checkAssetEntitlement`
+  evaluates product, tier, asset scope and expiry. Assets without the policy
+  remain fully usable, so existing libraries are unaffected.
 - Claim-extraction agent selector in File → Properties → Project → Memory. The
   active pipeline's agent nodes are registered in `AssistantSession` and listed
   through `memory_claim_agents`; the target is stored as `{ id, graph, node }`,
   with an explicit default-model fallback. `memory claims extract` registers the
   project pipeline before running, and the extraction uses one model call
   without tools so `--json` output stays clean.
+- Assistant `memory_inspect` now exposes the `institution` level. It reads the
+  local `institution:<id>` scope from the workspace database when the workspace
+  has an institutional parent, and returns `configured=false` with a reason
+  otherwise; the remote `arestrix-memory` service remains token-authenticated.
 - MemoryGate 3-repetition A/B confirmation with Jev: 120 executions per suite;
   parity approval 1.000 with 1.48x tokens and 1.08x latency, value approval
   1.000 vs 0.000 with 1.58x tokens and 1.09x latency. Reports:
@@ -500,7 +598,7 @@ Pre-release identifiers follow SemVer (`2.3.0-beta.2`); the marketing name is **
 ### Pending
 
 - The memory plan (Phases A-C) is complete. Phase D (advanced multigraph: facets, domain knowledge,
-  claim paths and model routing) is a separate program outside this plan. See `docs/PENDENCIAS.md`.
+  claim paths and model routing) is a separate program outside this plan. See `docs/en/roadmap.md`.
 - The A/B execution harness, institution level in the Studio assistant and live embedding-provider
   validation are tracked there as operational pendings.
 

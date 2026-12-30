@@ -12,9 +12,8 @@
 4. [Agents and execution](agents-and-execution.md) — tool loop, sandboxes, telemetry and batch runs.
 5. [Workspaces, memory, skills and MCP](workspaces-memory-skills-mcp.md) - persistent context and integrations.
 6. [How memory works](how-memory-works.md) - full lifecycle, embeddings, continuation state, playbooks, workspace and institution.
-7. [Pending items](pending.md) - project-wide operational pending work and the Phase D status. Memory-specific items: [memory pending](memory-pending.md).
-8. [Interface](interface.md) - ribbon, backstage, canvas controls and shortcuts.
-9. [Paths and junction](paths-and-junction.md) - independent paths, write conflicts and Assistant-evaluated junctions.
+7. [Interface](interface.md) - ribbon, backstage, canvas controls and shortcuts.
+8. [Paths and junction](paths-and-junction.md) - independent paths, write conflicts and Assistant-evaluated junctions.
 
 ## Tutorials and examples
 
@@ -34,7 +33,7 @@
 ## Operations
 
 - [Roadmap and known limitations](roadmap.md) - delivered scope, gaps and next steps.
-- [Beta 2.3 test plan](../quality/beta2.3-test-plan.md) - registered scope, pending installer/CI and the mandatory test matrix (in Portuguese).
+- [Release 2.8 test plan](../quality/release-test-plan.md) - current release matrix, evidence and remaining acceptance tests (in Portuguese).
 - [Memory v1 test strategy](../quality/memory-v1-test-strategy.md) - layers, matrix, gates and evidence.
 - [Memory v1 merge strategy](../quality/memory-v1-merge-strategy.md) - PR train and rollback.
 - [Tracy profiling plan](../quality/tracy-profiling-plan.md) - optional build, instrumentation and assisted optimization (in Portuguese).

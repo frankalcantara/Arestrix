@@ -463,7 +463,7 @@ DEB_BINARIES = ("arestrix", "arestrix-cli", "arestrix-gateway", "arestrix-memory
 DEB_ARCHITECTURES = {"x64": "amd64", "arm64": "arm64"}
 DEB_DEPENDS = "libc6 (>= 2.38), libstdc++6 (>= 13), libgcc-s1"
 DEB_RECOMMENDS = "libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, g++ | clang"
-DEB_MAINTAINER = "Frank Coelho de Alcantara <frank.alcantara@gmail.com>"
+DEB_MAINTAINER = "Frank Coelho de Alcantara <contact@arestrix.com>"
 DEB_HOMEPAGE = "https://github.com/frankalcantara/Arestrix"
 DEB_MIN_GLIBC = "2.38"
 DEB_MIN_GLIBCXX = "3.4.32"

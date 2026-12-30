@@ -54,6 +54,8 @@ export interface ICallVertexSettings {
   input?: string;
   /** De onde vem o input quando `input` está vazio. */
   source?: { kind: 'previous' | 'file' | 'none'; path?: string };
+  /** Campos nomeados do pipeline; enviados junto com o input principal. */
+  pipelineInputs?: Record<string, string | number | boolean | string[]>;
 }
 
 export function defaultCallVertexSettings(): ICallVertexSettings {
@@ -779,6 +781,35 @@ export interface INodeData {
   criticalSectionId?: string; // ID da CriticalSection associada, se houver
   childGraph?: IGraphSchema;  // Subgrafo hierárquico aninhado (Subflow / Module)
   templateId?: string;        // ID do template de origem (opcional)
+  /** Agente de biblioteca pré-configurado; a configuração é somente leitura na UI. */
+  presetId?: string;
+  presetLocked?: boolean;
+  /** Nó interno de um pipeline composto; não aparece no canvas. */
+  hidden?: boolean;
+  /** Apresentação visual de um pipeline/projeto composto como agente. */
+  presentation?: 'agent';
+  /**
+   * Origem do vértice em um asset de biblioteca. Permite detectar e aplicar
+   * atualizações sem alterar o asset original.
+   */
+  librarySource?: {
+    libraryId: string;
+    assetId: string;
+    hash: string;
+    version: string;
+  };
+  /** Interface declarada do pipeline empacotado (entrada e saídas nomeadas). */
+  pipelineInterface?: {
+    input: { name: string; description?: string };
+    inputs?: Array<{
+      name: string;
+      type?: 'string' | 'number' | 'boolean' | 'list';
+      description?: string;
+      required?: boolean;
+      defaultValue?: string | number | boolean;
+    }>;
+    outputs: Array<{ name: string; description?: string; sourcePath?: string }>;
+  };
   requiredHeaders?: string[]; // Headers C++20 adicionais requeridos por este agente
   agentSettings?: INodeAgentSettings;
   switchSettings?: ISwitchSettings; // só para vértices do tipo 'switch'
@@ -942,7 +973,7 @@ export interface IRecentProjectItem {
 }
 
 // Itens de uma pasta na tela Abrir (list_openable_entries do backend C++).
-export type OpenableEntryKind = 'folder' | 'project' | 'package' | 'manifest' | 'json';
+export type OpenableEntryKind = 'folder' | 'project' | 'manifest' | 'json';
 
 export interface IOpenableEntry {
   name: string;
@@ -962,7 +993,7 @@ export interface IOpenableListing {
 
 export interface IFilePickFilter {
   name: string;
-  pattern: string; // padroes separados por ';' (ex: "*.arestrix;*.json")
+  pattern: string; // padroes separados por ';' (ex: "*.json")
 }
 
 export interface IOpenOptions {
@@ -972,20 +1003,9 @@ export interface IOpenOptions {
 
 export interface IOpenResult {
   ok: boolean;
-  kind?: 'project' | 'package' | 'graph';
+  kind?: 'project' | 'graph';
   path?: string;
   reason?: 'cancelled' | 'invalid' | 'unsupported';
-}
-
-export interface IArestrixBundle {
-  format: 'arestrix-package';
-  version: string;
-  generator?: string;
-  exportedAt: string;
-  manifest: IProjectManifest;
-  pipelines: Record<string, IGraphSchema | any>;
-  environment?: Record<string, string>;
-  globalDefaults?: IGlobalPipelineDefaults;
 }
 
 export interface IGraphSchema {

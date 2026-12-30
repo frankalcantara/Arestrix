@@ -675,8 +675,10 @@ A avaliação reproduzível compara lexical, híbrida com fallback, facetas +
 travessia, caminhos + serviço e roteamento em `shadow`, sempre sobre o mesmo
 conhecimento congelado e orçamento. O relatório registra tokens, chamadas,
 brief, hits e fingerprints. Nenhum interruptor experimental passa a ligado por
-padrão: `pathServing`, `traversal`, `routing.mode` e `bridges` continuam `off`
-até uma medição com dados reais mostrar ganho e custo justificados.
+padrão: `pathServing`, `traversal`, `routing.mode` e `bridges` continuam `off`.
+O corpus curado, o corpus derivado dos 14 exemplos e o A/B real do roteamento
+binário estão concluídos, mas ainda falta uma medição em projetos reais de
+cliente para justificar a ativação por padrão.
 
 ## 8.2 Validação com provedor real
 
@@ -699,11 +701,17 @@ recebe um manual longo no prompt; o outro recebe um prompt curto e a mesma
 verdade pela memória. Os dois responderam `ORION-42`. O braço com contexto usou
 24.718 tokens de prompt; o braço com memória usou 3.228, uma redução de 87%.
 
+**Embeddings reais** (`scripts/memory_embeddings_eval.py`): EmbeddingGemma 2 e
+Qwen3-Embedding-4B foram medidos em um endpoint local com 16 documentos e 16
+consultas. O EmbeddingGemma 2 teve recall@1 0,875 e consulta p50 de 134 ms; o
+Qwen3-Embedding-4B truncado para 768 teve 0,813 e 8,5 s em CPU. Nos dois, o
+`embeddings test` e a reindexação 4/4 passaram. Relatório:
+[`memory-embeddings-live.md`](../quality/memory-embeddings-live.md).
+
 A memória, portanto, reduz o contexto **estático** que o projeto precisa enviar.
 A compactação de contexto agora também reduz o **histórico da conversa** de uma
 execução longa, mas o interruptor continua desligado por padrão até uma medição
-mais ampla com dados reais. O trabalho restante está registrado em
-[memory-pending.md](../en/memory-pending.md).
+mais ampla. O trabalho restante está registrado no [roadmap](roadmap.md).
 
 ## 9. Retenção, segurança e escopo
 
@@ -791,6 +799,7 @@ fontes/trechos, afirmações, lentes/facetas, caminhos, serviço de caminhos, tr
 pontes. Os interruptores novos continuam opt-in e desligados por padrão; a avaliação final está
 registrada em `tests/fixtures/memory-eval-v1-report.json`.
 
-A validação com provedores reais e a coordenação multi-processo são pendências operacionais. O
-harness do A/B está implementado em `memory ab run` e roda com o provedor simulado no e2e. Consulte
-[`PENDENCIAS.md`](../PENDENCIAS.md).
+A validação com embeddings reais foi concluída em endpoint local; ainda faltam
+um endpoint de produção, dados de cliente e coordenação multi-processo. O
+harness do A/B está implementado em `memory ab run` e roda com o provedor
+simulado no e2e. Consulte o [roadmap](roadmap.md).

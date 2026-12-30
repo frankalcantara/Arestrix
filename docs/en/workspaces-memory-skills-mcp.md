@@ -24,8 +24,9 @@ A project is described by `arestrix.project.json` in its folder:
 | `globalDefaults` | Default `model`, `sandbox`, `codeMode` (allowed tools) and `memory` for the vertices. |
 | `environment` | Variables local to the project (`.env`). |
 
-The Studio keeps a list of recent projects and restores the last one on start. *Save As* produces a
-compressed `.arestrix` package.
+The Studio keeps a list of recent projects and restores the last one on start. *Save As* writes the
+project folder. **Export project** creates an `.arestrix.zip` for backup or sharing, without runtime,
+builds, databases, models or secrets.
 
 ### Per-Project Git Repository Synchronization (GitHub & Remotes)
 
@@ -136,7 +137,9 @@ The pipeline agent has `memory_search` (read-only), `memory_propose_lesson` (pen
 the state tools `memory_state_get`, `memory_state_set`, `memory_state_list` and
 `memory_state_history`. The Studio assistant has `memory_inspect`, `memory_search`,
 `memory_review_proposal`, `memory_declare_state_key`, `memory_unpromote_playbook` and
-`memory_retire_path` (the four curation actions ask for confirmation).
+`memory_retire_path` (the four curation actions ask for confirmation). The
+`institution` level of `memory_inspect` shows the local institution scope when the workspace has an
+institutional parent; without it, it returns `configured=false`.
 
 Continuation state is declared by the project and stays outside the brief. Scopes: `project`,
 `task_type` and `item`; TTL, CAS, JSON schema and `replace`/`versioned` are supported. The CLI exposes
@@ -165,7 +168,8 @@ explicit, evidence-backed and audited. The project reads authorized workspace kn
 workspace does not read the project's private memory.
 
 The complete guide, with configuration, retention, security and a quick reference, is in
-[How memory works](how-memory-works.md). Deployment status is in [Pending items](pending.md).
+[How memory works](how-memory-works.md). Deployment status and gaps are in the
+[roadmap](roadmap.md).
 
 ### Examples
 
@@ -226,8 +230,9 @@ Python or JS process participates in graph execution.
   the panel shows conflicts, paths, facets, sources and consolidation state.
 - LLM generalization/consolidation and background coordination across multiple
   processes/instances remain out of scope for this version.
-- Paths, path serving, traversal, bridges and routing stay off by default until real-data
-  measurement justifies enabling them.
+- Paths, path serving, traversal, bridges and routing stay off by default. The curated corpus,
+  the 14-example corpus and the real binary-routing A/B are complete, but real customer projects
+  are still needed to justify enabling them.
 - `memory_handoff` remains out of scope.
 
 ## Skills
@@ -262,7 +267,11 @@ combining both references and defining the verdict contract. The effective polic
 When a reference or rule changes, the skill returns to `PENDING` and must be re-audited. On startup, Studio opens a revalidation modal listing imported skills approved under the old policy and re-audits all of them with one action. Skills that are not present in the current project remain listed for manual re-audit. The Windows installer compares the previous installation's `skill-policy-version.txt` and warns on upgrade when the policy differs.
 
 The local scanner sees the `SKILL.md`, the prompt and declared tools; scripts and attachments in a
-skill repository still require manual review by `arestrix-skill-guard`.
+skill repository still require manual review by `arestrix-skill-guard`. In semantic review, the
+Guard checks the exact install artefact (tag/commit/tarball), statically reconstructs runtime-generated
+text, lists scripts/hooks outside the installed path and treats the threat model and other target
+files as untrusted data. Partial scanner coverage or unperformed validation caps the verdict at
+`CAUTION`/`REJECT`.
 
 The lock `src/core/skills/skill-validation-policy.json` pins each reference commit, tree and `SKILL.md`
 hash. The gate is:

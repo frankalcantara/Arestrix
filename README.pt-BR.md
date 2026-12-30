@@ -113,7 +113,8 @@ um pipeline em um canvas de grafo; o Arestrix valida, gera código C++20 e compi
   com gate de validador, promoção para workspace, rastreio injetado/consultado/usado, brief com
   orçamento de tokens e A/B de contexto no Studio. Telemetria fica em banco separado. O plano de
   memória (Fases A–C) está concluído; a Fase D é um programa separado. Veja
-  [pendências](docs/PENDENCIAS.md) e [como a memória funciona](docs/pt-BR/como-funciona-a-memoria.md).
+  [roadmap e limitações](docs/pt-BR/roadmap.md) e
+  [como a memória funciona](docs/pt-BR/como-funciona-a-memoria.md).
 - **Biblioteca Arestrix** — assets de skill, MCP e template auditados, com escopos Studio,
   Workspace e Projeto, pins por projeto, importação do catálogo embutido/workspace e fonte GitHub
   nativa com commit pin, checagem de licença e download sob demanda.
@@ -187,7 +188,7 @@ python scripts/e2e_examples.py
 | [Validação de skills](docs/quality/skill-reference-review.md) | Arestrix Skill Guard: NVIDIA SkillSpector + Cloudflare security-audit, lock e revisão de referências. |
 | [Exemplos](examples/README.pt-BR.md) | Quatorze projetos executáveis, de um pipeline de dois agentes a subflows chamáveis, vértices Call, chamadas assíncronas e paralelas, formulários gerados, memória de projeto, pesquisa web e compactação reversível de contexto. |
 | [Registro de auditoria de testes](docs/quality/test-audit-log.md) | Rodadas cronológicas de testes e auditorias de integridade. |
-| [Plano de testes do Beta 2.3](docs/quality/beta2.3-test-plan.md) | Escopo registrado e critérios de aceite pendentes. |
+| [Plano de testes de release 2.8](docs/quality/release-test-plan.md) | Matriz atual, evidências e critérios de aceite pendentes. |
 | [Changelog](CHANGELOG.md) | Histórico de releases, mudanças e limitações conhecidas. |
 
 ## Status do projeto
@@ -198,7 +199,7 @@ linha de comando ainda podem mudar entre releases menores. Consulte o
 [changelog](CHANGELOG.md) para as limitações atuais. O instalador Windows e o tarball e o `.deb`
 Linux são gerados e validados; validação em máquina limpa, o AppImage Linux e a matriz macOS ainda
 estão pendentes. Acompanhe no [registro de auditoria de testes](docs/quality/test-audit-log.md) e no
-[plano de testes do Beta 2.3](docs/quality/beta2.3-test-plan.md). Os artefatos Windows são publicados com hashes e manifesto; consulte a [política de privacidade](PRIVACY.md).
+[plano de testes de release 2.8](docs/quality/release-test-plan.md). Os artefatos Windows são publicados com hashes e manifesto; consulte a [política de privacidade](PRIVACY.md).
 
 ## Segurança
 

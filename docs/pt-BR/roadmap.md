@@ -35,6 +35,19 @@
 - A matriz de release ainda não cobre macOS; o CI valida o `.deb`, mas nenhum job publica artefatos
   Linux automaticamente.
 
+### Performance e profiling (Tracy)
+
+- **F1 concluído:** build opcional `ARESTRIX_ENABLE_TRACY` (padrão `OFF`),
+  `CppCore/dev.py --tracy`, cliente Tracy estático e zona `agent.run` em
+  `CppCore/src/rt/Profiling.hpp`.
+- **F2–F5 pendentes:** zonas no código C++20 gerado pelo `TaskflowGenerator`;
+  instrumentação do núcleo (agente, memória, gateway, MCP e ponte WebUI);
+  captura headless com `tracy-capture`/`tracy-csvexport` e relatório
+  `scripts/profile_report.py`; e laço assistido pelo modelo padrão do Studio.
+- O ciclo obrigatório de profiling e benchmarking ainda não faz parte do gate de
+  release.
+- Plano detalhado: [`quality/tracy-profiling-plan.md`](../quality/tracy-profiling-plan.md).
+
 ### Distribuição
 
 - O pacote portátil (5B1) e o pacote Debian (5B2 Linux) estão implementados. O tarball `linux-x64`
@@ -97,13 +110,19 @@ Ainda pendente:
 - A/B v2 executado com DeepSeek real em 2026-11-11: aprovação empatada em 1,000, sem falha de
   infraestrutura, mas o braço ON custou 2,58× tokens e 1,69× latência por causa de buscas de
   memória feitas pelo próprio agente. A variante com validador dependente de memória (token
-  `AB-7731`) mostrou 1,000 no ON contra 0,000 no OFF, confirmando a entrega da lição; a medição
-  dos interruptores experimentais com dados reais continua pendente. O `memory.gate` com modelo
-  reduziu o overhead de paridade para ~1,34× tokens e ~1,16× latência com DeepSeek, e ~1,39×/1,01×
-  com Jev (~270 ms por decisão), mantendo 1,000 no valor (piloto de 1 repetição; confirmação de
-  3 repetições pendente por latência do agente).
+  `AB-7731`) mostrou 1,000 no ON contra 0,000 no OFF, confirmando a entrega da lição. A medição
+  dos interruptores foi concluída no corpus curado e nos 14 exemplos; o A/B real de roteamento
+  binário (7 tarefas, 2 repetições) teve paridade de qualidade e custo 26,5% abaixo da fronteira,
+  mas 5,43× o local. A medição em projetos reais de cliente continua pendente. O `memory.gate` com
+  modelo reduziu o overhead de paridade para ~1,34× tokens e ~1,16× latência com DeepSeek, e
+  ~1,39×/1,01× com Jev (~270 ms por decisão), mantendo 1,000 no valor; a confirmação de 3
+  repetições com Jev foi concluída em 2026-11-12.
 - Coordenação entre múltiplos processos/instâncias do serviço institucional (fora do escopo desta
   release).
+- Validação de embeddings concluída em endpoint local; falta um endpoint de produção e dados de
+  cliente.
+- Extração do núcleo de memória para o módulo standalone Mnemosyne (avaliação concluída; migração
+  pendente).
 
 Limitações do serviço institucional e do background:
 
@@ -152,6 +171,14 @@ Duas decisões registradas:
   escolheu. O que os dois compartilham é "decisão do runtime, não do modelo"; o que falta é o veto
   dentro do loop.
 
+## Release 2.8 (atual)
+
+A versão `2.8.0` teve o gate automatizado aprovado em 2026-11-12 no commit `b805585`, com árvore
+limpa, 650 testes Vitest, 4.299 verificações C++, tutorial + 14 exemplos e artefatos regenerados.
+A promoção continua bloqueada por instalação limpa/upgrade, pacote Linux, CI obrigatório, catálogo
+remoto assinado e homologação manual. Matriz:
+[`quality/release-test-plan.md`](../quality/release-test-plan.md).
+
 ## Beta 2.3 (pré-release)
 
 A linha Beta 2.3 está versionada como `2.3.0-beta.2` e é publicada como pré-release de
@@ -170,9 +197,9 @@ Pendente após a pré-release `2.3.0-beta.2`:
   2.1.0-beta.1 → 2.7.0 e uninstall); faltam máquina realmente limpa, Intune/SCCM e o pacote
   Linux (5B2).
 - Matriz de CI Windows/Linux, catálogo remoto assinado (5C) e a matriz completa em
-  [Plano de testes do Beta 2.3](../quality/beta2.3-test-plan.md).
-- Três casos manuais de homologação das bibliotecas: tema/tamanhos, instalação limpa/upgrade e uso
-  offline.
+  [Release 2.8 test plan](../quality/release-test-plan.md).
+- Dois casos manuais de homologação das bibliotecas: instalação limpa/upgrade e uso offline.
+  Tema/tamanhos foi aprovado na camada web e roda no gate automatizado; falta a confirmação nativa.
 
 ## Beta 2.2 (pré-release anterior)
 
@@ -191,7 +218,7 @@ Pendente após a pré-release `2.2.0-beta.1`:
 - Instalação/upgrade/uninstall em máquina limpa, instalação silenciosa e validação em Intune/SCCM,
   além do pacote Linux (5B2).
 - Matriz de CI Windows/Linux, catálogo remoto assinado (5C) e a matriz completa em
-  [Plano de testes do Beta 2.3](../quality/beta2.3-test-plan.md).
+  [Release 2.8 test plan](../quality/release-test-plan.md).
 - Revisão final de contraste dos editores legados secundários e homologação do Studio.
 
 ## Beta 2.1 (pré-release anterior)
@@ -210,10 +237,15 @@ Pendente após a pré-release `2.1.0-beta.1`:
 - Instalação/upgrade/uninstall em máquina limpa, instalação silenciosa e validação em Intune/SCCM,
   além do pacote Linux (5B2).
 - Matriz de CI Windows/Linux, catálogo remoto assinado (5C) e a matriz completa em
-  [Plano de testes do Beta 2.3](../quality/beta2.3-test-plan.md).
+  [Release 2.8 test plan](../quality/release-test-plan.md).
 - Homologação manual do Studio e publicação de checksums, SBOM, notices e notas de release.
 
 ## Próximos passos
+
+> **Próximo passo ativo no roadmap geral:** item 1 (**Linux + CI**). Na frente de
+> bibliotecas, o próximo passo ativo é concluir a **homologação manual da Fase 7**.
+> O item 6 (**camada comercial**) está **adiado por decisão de produto** e não deve
+> ser iniciado agora.
 
 1. **Linux + CI**
    - [x] Build Linux, runtime llama.cpp em CPU, router, gateway e E2E.
@@ -241,6 +273,19 @@ Pendente após a pré-release `2.1.0-beta.1`:
    - Wizard de primeira execução com recomendação por hardware.
    - Diagnóstico melhor para falhas de GPU/driver/modelo.
    - Alternância com um clique entre runtime local gerenciado e Ollama/LM Studio/vLLM externos.
+
+6. **Camada comercial das bibliotecas — adiada (não iniciar agora)**
+   - Fundação já implementada: normalização SPDX, allowlist de licenças e
+     verificação offline de entitlements Ed25519.
+   - Pendente de decisão: modelo comercial (free/pro/enterprise, assentos),
+     trust anchor e rotação de chaves, armazenamento de chave pública e
+     entitlements.
+   - Pendente de implementação: UI de ativação/gestão, enforcement na seleção e
+     execução, proteção do grafo empacotado e catálogo/marketplace.
+   - Checklist completo:
+     [`quality/libraries-plan.md`](../quality/libraries-plan.md#fase-8-comercial).
+   - Formato de entitlement:
+     [`quality/library-entitlements.md`](../quality/library-entitlements.md).
 
 ## Fronteira de confiança
 

@@ -89,7 +89,7 @@ export function t(
     ? { defaultValue, ...(options || {}) }
     : options;
 
-  const result = i18next.t(key, finalOpts);
+  const result = finalOpts ? (i18next.t(key, finalOpts) as string) : i18next.t(key);
   if (result === undefined || result === null || result === key) {
     return defaultValue ?? key;
   }

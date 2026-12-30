@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <sstream>
@@ -49,6 +50,7 @@
 #include "memory/MemoryVectorIndex.hpp"
 #include "platform/Process.hpp"
 #include "project/OpenableFiles.hpp"
+#include "project/ProjectArchive.hpp"
 #include "libraries/GitHubSource.hpp"
 #include "project/GitSyncService.hpp"
 #include "project/MemoryDatabaseGuard.hpp"
@@ -855,6 +857,130 @@ TEST(subflow_callable_emits_native_function) {
         CHECK(sources["subflows.cpp"].find("arx_subflow_0_child_run") != std::string::npos);
         CHECK(sources["subflows.cpp"].find("const std::string& arx_subflow_input") != std::string::npos);
         CHECK(sources["subflows.cpp"].find("&arx_subflow_input") != std::string::npos);
+    }
+}
+
+TEST(nested_subflow_callable_emits_prefixed_functions) {
+    using taskforge::compiler::TaskflowGenerator;
+    json grandchildSchema = {
+        {"version", "1.0.0"},
+        {"metadata", {{"graphName", "Grandchild"}, {"projectId", "test"}, {"targetStandard", "C++20"}}},
+        {"nodes", json::array({
+            json{{"id", "grand_task"}, {"label", "GrandTask"}, {"type", "static"},
+                 {"position", {{"x", 0}, {"y", 0}}},
+                 {"inputs", json::array()}, {"outputs", json::array()},
+                 {"parameters", json::object()}, {"customLambdaBody", "std::cout << \"grand\\n\";"}}
+        })},
+        {"edges", json::array()}
+    };
+    json childSchema = {
+        {"version", "1.0.0"},
+        {"metadata", {{"graphName", "Child"}, {"projectId", "test"}, {"targetStandard", "C++20"}}},
+        {"nodes", json::array({
+            json{{"id", "child_caller"}, {"label", "ChildCaller"}, {"type", "agent"},
+                 {"position", {{"x", 0}, {"y", 0}}},
+                 {"inputs", json::array()},
+                 {"outputs", json::array({json{{"id", "child_out_call"}, {"name", "call"}, {"direction", "output"}, {"type", "call"}}})},
+                 {"parameters", json::object()}, {"customLambdaBody", ""}},
+            json{{"id", "grandchild"}, {"label", "GrandchildNode"}, {"type", "subflow"},
+                 {"position", {{"x", 300}, {"y", 0}}},
+                 {"inputs", json::array()}, {"outputs", json::array()},
+                 {"parameters", json::object()}, {"customLambdaBody", ""},
+                 {"childGraph", grandchildSchema}}
+        })},
+        {"edges", json::array({
+            json{{"id", "child_call_grand"}, {"sourceNodeId", "child_caller"}, {"sourcePortId", "child_out_call"},
+                 {"targetNodeId", "grandchild"}, {"targetPortId", "grandchild_in"}, {"kind", "call"},
+                 {"callSettings", {{"maxCalls", 1}, {"onError", "fail"}}}}
+        })}
+    };
+    json schema = {
+        {"version", "1.0.0"},
+        {"metadata", {{"graphName", "Parent"}, {"projectId", "test"}, {"targetStandard", "C++20"}}},
+        {"nodes", json::array({
+            json{{"id", "caller"}, {"label", "Caller"}, {"type", "agent"},
+                 {"position", {{"x", 0}, {"y", 0}}},
+                 {"inputs", json::array()},
+                 {"outputs", json::array({json{{"id", "caller_out_call"}, {"name", "call"}, {"direction", "output"}, {"type", "call"}}})},
+                 {"parameters", json::object()}, {"customLambdaBody", ""}},
+            json{{"id", "child"}, {"label", "Child"}, {"type", "subflow"},
+                 {"position", {{"x", 300}, {"y", 0}}},
+                 {"inputs", json::array()}, {"outputs", json::array()},
+                 {"parameters", json::object()}, {"customLambdaBody", ""},
+                 {"childGraph", childSchema}}
+        })},
+        {"edges", json::array({
+            json{{"id", "call_child"}, {"sourceNodeId", "caller"}, {"sourcePortId", "caller_out_call"},
+                 {"targetNodeId", "child"}, {"targetPortId", "child_in"}, {"kind", "call"},
+                 {"callSettings", {{"maxCalls", 1}, {"onError", "fail"}}}}
+        })}
+    };
+    taskforge::core::Graph graph;
+    graph.fromJson(schema);
+    auto sources = TaskflowGenerator::generateSubflowSources(graph);
+    CHECK(sources.count("subflows.cpp") == 1);
+    if (sources.count("subflows.cpp")) {
+        const std::string& code = sources["subflows.cpp"];
+        CHECK(code.find("arx_subflow_0_child") != std::string::npos);
+        CHECK(code.find("arx_subflow_n0_child_0_grandchild") != std::string::npos);
+        CHECK(code.find("namespace arx_subflow_n0_child_0_grandchild") != std::string::npos);
+    }
+}
+
+TEST(pipeline_subflow_emits_structured_outputs) {
+    using taskforge::compiler::TaskflowGenerator;
+    json childSchema = {
+        {"version", "1.0.0"},
+        {"metadata", {{"graphName", "PipelineChild"}, {"projectId", "test"}, {"targetStandard", "C++20"}}},
+        {"nodes", json::array({
+            json{{"id", "produce"}, {"label", "Produce"}, {"type", "static"},
+                 {"position", {{"x", 0}, {"y", 0}}},
+                 {"inputs", json::array()}, {"outputs", json::array()},
+                 {"parameters", json::object()}, {"customLambdaBody", "std::cout << \"ok\\n\";"}},
+            json{{"id", "deliver"}, {"label", "Relatorio"}, {"type", "output"},
+                 {"position", {{"x", 300}, {"y", 0}}},
+                 {"inputs", json::array()}, {"outputs", json::array()},
+                 {"parameters", json::object()}, {"customLambdaBody", ""},
+                 {"outputSettings", json{{"sourcePath", ".arestrix/out/produce.txt"}}}}
+        })},
+        {"edges", json::array()}
+    };
+    json pipelineInterface = {
+        {"input", json{{"name", "Entrada"}}},
+        {"outputs", json::array({json{{"name", "Relatorio"}, {"path", ".arestrix/out/produce.txt"}}})}
+    };
+    json schema = {
+        {"version", "1.0.0"},
+        {"metadata", {{"graphName", "Parent"}, {"projectId", "test"}, {"targetStandard", "C++20"}}},
+        {"nodes", json::array({
+            json{{"id", "caller"}, {"label", "Caller"}, {"type", "call"},
+                 {"position", {{"x", 0}, {"y", 0}}},
+                 {"inputs", json::array()},
+                 {"outputs", json::array({json{{"id", "caller_out_call"}, {"name", "call"}, {"direction", "output"}, {"type", "call"}}})},
+                 {"parameters", json::object()}, {"customLambdaBody", ""}},
+            json{{"id", "child"}, {"label", "Child"}, {"type", "subflow"},
+                 {"position", {{"x", 300}, {"y", 0}}},
+                 {"inputs", json::array()}, {"outputs", json::array()},
+                 {"parameters", json::object()}, {"customLambdaBody", ""},
+                 {"childGraph", childSchema}, {"pipelineInterface", pipelineInterface}}
+        })},
+        {"edges", json::array({
+            json{{"id", "call_child"}, {"sourceNodeId", "caller"}, {"sourcePortId", "caller_out_call"},
+                 {"targetNodeId", "child"}, {"targetPortId", "child_in"}, {"kind", "call"},
+                 {"callSettings", {{"maxCalls", 1}, {"onError", "fail"}}}}
+        })}
+    };
+    taskforge::core::Graph graph;
+    graph.fromJson(schema);
+    auto sources = TaskflowGenerator::generateSubflowSources(graph);
+    CHECK(sources.count("subflows.cpp") == 1);
+    if (sources.count("subflows.cpp")) {
+        const std::string& code = sources["subflows.cpp"];
+        CHECK(code.find("arx_pipeline") != std::string::npos);
+        CHECK(code.find("kind") != std::string::npos);
+        CHECK(code.find("outputs") != std::string::npos);
+        CHECK(code.find("Relatorio") != std::string::npos);
+        CHECK(code.find("arx_outputs.push_back") != std::string::npos);
     }
 }
 
@@ -8562,6 +8688,37 @@ TEST(memory_workspace_promotion_and_isolation) {
     fs::remove_all(dir, ec);
 }
 
+TEST(memory_institution_status_reads_workspace_parent) {
+    using taskforge::memory::MemoryService;
+    const fs::path dir = makeTempDir("memory-institution-status");
+    const fs::path projectDb = dir / "projeto" / ".arestrix" / "memory" / "memory.db";
+    const fs::path workspaceDb = dir / "projeto" / ".workspace" / "memory" / "memory.db";
+    const std::string projectId = "institution-project";
+    const std::string workspaceId = "institution-workspace";
+    auto& memory = MemoryService::getInstance();
+    memory.closeProject(projectId);
+    CHECK(memory.configure(projectId, true, projectDb.string()));
+    CHECK(memory.configureWorkspace(workspaceId, workspaceDb.string(),
+                                    "institution:acme", "acme"));
+    CHECK(memory.configureProjectWorkspace(projectId, workspaceId,
+                                           workspaceDb.string()));
+    auto* store = memory.workspaceStore(workspaceId);
+    CHECK(store != nullptr);
+    CHECK(!store->recordLesson("institution:acme", "compartilhado", "manual",
+                               "REGRA-INSTITUCIONAL", "seed").empty());
+
+    const auto status = memory.institutionStatus(projectId);
+    CHECK(status.value("configured", false));
+    CHECK(status.value("institutionId", std::string()) == "acme");
+    CHECK(status.value("scope", std::string()) == "institution:acme");
+    CHECK(status.value("lessons", 0LL) >= 1);
+
+    memory.closeProject(projectId);
+    memory.closeWorkspace(workspaceId);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 TEST(memory_institution_auth_policy_and_isolation) {
     using taskforge::memory::MemoryInstitutionService;
     using taskforge::memory::MemoryRole;
@@ -11229,7 +11386,55 @@ TEST(native_calls_are_orders_of_magnitude_faster_than_mcp_over_a_process) {
     fs::remove_all(root);
 }
 
-TEST(open_screen_lists_folders_projects_packages_and_graphs) {
+TEST(project_archive_exports_project_folder_as_zip) {
+    namespace prj = taskforge::project;
+    auto root = makeTempDir("project-zip-source");
+    auto target = makeTempDir("project-zip-target");
+    fs::create_directories(root / "pipelines");
+    fs::create_directories(root / ".arestrix");
+    fs::create_directories(root / ".git");
+    { std::ofstream(root / "arestrix.project.json") << "{\"name\":\"Meu Projeto\"}"; }
+    { std::ofstream(root / "pipelines" / "main.json") << "{\"nodes\":[]}"; }
+    { std::ofstream(root / ".arestrix" / "secret.txt") << "runtime"; }
+    { std::ofstream(root / ".git" / "config") << "git"; }
+    { std::ofstream(root / ".env") << "TOKEN=nao-exportar"; }
+    { std::ofstream(root / "backup.arestrix.zip") << "zip antigo"; }
+
+    fs::path out;
+    std::string error;
+    CHECK(prj::ProjectArchive::exportProjectZip(root, target, "Meu Projeto", out, error));
+    CHECK(error.empty());
+    CHECK(fs::exists(out));
+    CHECK(out.filename().string() == "Meu Projeto.arestrix.zip");
+
+    std::ifstream in(out, std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    CHECK(bytes.compare(0, 4, "PK\x03\x04") == 0);
+    CHECK(bytes.find("Meu Projeto/arestrix.project.json") != std::string::npos);
+    CHECK(bytes.find("Meu Projeto/pipelines/main.json") != std::string::npos);
+    CHECK(bytes.find(".arestrix/secret.txt") == std::string::npos);
+    CHECK(bytes.find(".git/config") == std::string::npos);
+    CHECK(bytes.find(".env") == std::string::npos);
+    CHECK(bytes.find("backup.arestrix.zip") == std::string::npos);
+
+    fs::path out2;
+    CHECK(prj::ProjectArchive::exportProjectZip(root, target, "Meu Projeto", out2, error));
+    CHECK(out2 != out);
+    CHECK(out2.filename().string() == "Meu Projeto (2).arestrix.zip");
+
+    fs::create_directories(root / "sem-manifesto");
+    fs::path invalidOut;
+    std::string invalidError;
+    CHECK(!prj::ProjectArchive::exportProjectZip(
+        root / "sem-manifesto", target, "Sem Manifesto", invalidOut, invalidError));
+    CHECK(!invalidError.empty());
+
+    fs::remove_all(root);
+    fs::remove_all(target);
+}
+
+TEST(open_screen_lists_folders_projects_and_graphs) {
     namespace prj = taskforge::project;
     auto root = makeTempDir("open-list");
     fs::create_directories(root / "zeta-pasta");
@@ -11237,9 +11442,9 @@ TEST(open_screen_lists_folders_projects_packages_and_graphs) {
     { std::ofstream(root / "Alfa-projeto" / "arestrix.project.json") << "{}"; }
     fs::create_directories(root / prj::pathFromUtf8("Programação"));
     fs::create_directories(root / ".oculta");
-    { std::ofstream(root / "pacote.arestrix") << "x"; }
     { std::ofstream(root / "grafo.json") << "{}"; }
     { std::ofstream(root / "arestrix.project.json") << "{}"; }
+    { std::ofstream(root / "legacy.arestrix") << "x"; }
     { std::ofstream(root / "notas.txt") << "x"; }
 
     auto listing = prj::listOpenableEntries(root);
@@ -11258,8 +11463,8 @@ TEST(open_screen_lists_folders_projects_packages_and_graphs) {
         if (e.value("name", std::string()) == "Programação") accentedPath = e.value("path", std::string());
     }
     CHECK((names == std::vector<std::string>{"Alfa-projeto", "Programação", "zeta-pasta",
-                                             "arestrix.project.json", "grafo.json", "pacote.arestrix"}));
-    CHECK((kinds == std::vector<std::string>{"project", "folder", "folder", "manifest", "json", "package"}));
+                                             "arestrix.project.json", "grafo.json"}));
+    CHECK((kinds == std::vector<std::string>{"project", "folder", "folder", "manifest", "json"}));
     CHECK(prj::isProjectDirectory(root / "Alfa-projeto"));
     CHECK(!prj::isProjectDirectory(root / "zeta-pasta"));
 
@@ -11334,7 +11539,9 @@ struct FakeAssistantHost : taskforge::assistant::AssistantHost {
         return json{{"project", json{{"projectId", "p1"}, {"lessons", 3},
                                      {"proposals", json::array({json{{"id", "prop-1"}, {"kind", "lesson"}}})},
                                      {"embedding", json{{"state", "ready"}}}}},
-                    {"workspace", json{{"configured", true}, {"lessons", 2}}}};
+                    {"workspace", json{{"configured", true}, {"lessons", 2}}},
+                    {"institution", json{{"configured", true}, {"institutionId", "acme"},
+                                         {"lessons", 5}}}};
     }
     json memorySearch(const std::string& query, int limit, const std::string& mode,
                       const std::string&, std::string&) override {
@@ -11561,6 +11768,15 @@ TEST(assistant_memory_tools_inspect_and_review) {
     CHECK(levels.value("level", std::string()) == "all");
     CHECK(levels["project"].value("lessons", 0LL) == 3);
     CHECK(levels["workspace"].value("configured", false));
+    CHECK(levels["institution"].value("configured", false));
+    CHECK(levels["institution"].value("institutionId", std::string()) == "acme");
+
+    auto institution = as::executeAssistantTool(
+        doc, host, RuntimeLang::Pt, "memory_inspect", json{{"level", "institution"}});
+    CHECK(!institution.result.isError);
+    auto institutionJson = taskforge::jsonutil::parse(institution.result.content);
+    CHECK(institutionJson.value("level", std::string()) == "institution");
+    CHECK(institutionJson["institution"].value("lessons", 0LL) == 5);
 
     auto vertex = as::executeAssistantTool(doc, host, RuntimeLang::Pt, "memory_inspect",
                                            json{{"level", "vertex"}, {"node_id", "agent-1"}});
@@ -12503,6 +12719,40 @@ TEST(git_sync_service_and_project_manifest_config) {
         CHECK(!uEmail.empty());
     }
 
+    // 4.1 A conta remota e sempre um login: nome de exibicao e e-mail sao rejeitados
+    CHECK(GitSyncService::normalizeAccountLogin("frankalcantara") == "frankalcantara");
+    CHECK(GitSyncService::normalizeAccountLogin("  frankalcantara  ") == "frankalcantara");
+    CHECK(GitSyncService::normalizeAccountLogin("frank-alcantara_2").empty() == false);
+    CHECK(GitSyncService::normalizeAccountLogin("Frank Coelho de Alcantara").empty());
+    CHECK(GitSyncService::normalizeAccountLogin("usuario@example.com").empty());
+    CHECK(GitSyncService::normalizeAccountLogin("Frank/alcantara").empty());
+    CHECK(GitSyncService::normalizeAccountLogin("").empty());
+
+    // 4.2 O status expoe o login detectado, nunca o user.name com espacos
+    auto stIdentity = GitSyncService::getStatus("");
+    CHECK(stIdentity.accountUsername.find(' ') == std::string::npos);
+    if (!stIdentity.accountUsername.empty() && hasId) {
+        CHECK(stIdentity.accountUsername != stIdentity.userName);
+    }
+
+    // 4.3 A URL remota e montada com o login validado (provedor sem gh CLI)
+    std::string remoteUrl, resolvedUser, createErr;
+    bool composed = GitSyncService::createRemoteRepo("gitea", "Projeto Git Teste", true,
+                                                     "frankalcantara", "https://git.empresa.com.br",
+                                                     remoteUrl, resolvedUser, createErr);
+    CHECK(composed);
+    CHECK(resolvedUser == "frankalcantara");
+    CHECK(remoteUrl == "https://git.empresa.com.br/frankalcantara/Projeto-Git-Teste.git");
+
+    // Nome completo nao pode virar dono da URL: sem conta detectavel, o servico recusa.
+    if (GitSyncService::detectAccountUsername("gitea").empty()) {
+        bool rejected = GitSyncService::createRemoteRepo("gitea", "projeto", true,
+                                                         "Frank Coelho de Alcantara", "https://git.empresa.com.br",
+                                                         remoteUrl, resolvedUser, createErr);
+        CHECK(!rejected);
+        CHECK(createErr.find("username") != std::string::npos);
+    }
+
     // 5. Teste de commitLocal em repositorio temporario
     std::filesystem::path tempDir = std::filesystem::temp_directory_path() / ("arx_test_git_commit_" + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(tempDir);
@@ -12798,6 +13048,75 @@ TEST(runner_security_cryptographic_signature_fail_closed) {
     bool unsignedValid = RunnerSecurity::verifyPackage(unsignedManifest, testSigningSecret, true, vErr);
     CHECK(unsignedValid == false);
     CHECK(vErr.find("fail-closed") != std::string::npos);
+
+    fs::remove_all(tempRoot);
+}
+
+TEST(runner_security_ed25519_signature) {
+    using namespace taskforge::project;
+
+    // Vetor RFC 8032 (Ed25519): seed e chave publica conhecidas.
+    const std::string seed = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+    const std::string expectedPublic = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+    std::string keyError;
+    CHECK(RunnerSecurity::ed25519PublicKey(seed, keyError) == expectedPublic);
+    CHECK(keyError.empty());
+
+    std::string generatedSeed = RunnerSecurity::generateEd25519Seed(keyError);
+    CHECK(generatedSeed.size() == 64);
+    CHECK(!RunnerSecurity::ed25519PublicKey(generatedSeed, keyError).empty());
+
+    auto tempRoot = makeTempDir("runner-ed25519-test");
+    auto manifestPath = tempRoot / "runner_manifest.json";
+    {
+        std::ofstream out(manifestPath);
+        out << "{\n  \"name\": \"Ed25519Pipeline\",\n  \"version\": \"1.0.0\"\n}\n";
+    }
+
+    auto sigRes = RunnerSecurity::signPackage(
+        manifestPath,
+        seed,
+        "ed25519",
+        "Arestrix Enterprise Security",
+        "corp-ed25519-key-1",
+        true
+    );
+    CHECK(sigRes.ok == true);
+    CHECK(sigRes.publicKey == expectedPublic);
+    CHECK(sigRes.signature.size() == 128);
+    CHECK(fs::exists(tempRoot / "runner_manifest.json.sig"));
+
+    std::string verifyError;
+    CHECK(RunnerSecurity::verifyPackage(manifestPath, expectedPublic, true, verifyError) == true);
+    CHECK(verifyError.empty());
+
+    // Sem trust anchor nao pode autenticar (fail-closed).
+    CHECK(RunnerSecurity::verifyPackage(manifestPath, "", true, verifyError) == false);
+    CHECK(!verifyError.empty());
+
+    // Chave publica errada deve bloquear.
+    const std::string wrongPublic = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
+    CHECK(RunnerSecurity::verifyPackage(manifestPath, wrongPublic, true, verifyError) == false);
+
+    // Adulteracao do manifesto deve bloquear.
+    {
+        auto jTamper = taskforge::jsonutil::parseFile(manifestPath);
+        jTamper["version"] = "9.9.9-malicious";
+        std::ofstream out(manifestPath, std::ios::trunc);
+        out << jTamper.dump(2);
+    }
+    CHECK(RunnerSecurity::verifyPackage(manifestPath, expectedPublic, true, verifyError) == false);
+
+    // Algoritmo nao implementado deve falhar explicitamente.
+    auto unsupportedManifest = tempRoot / "unsupported_manifest.json";
+    {
+        std::ofstream out(unsupportedManifest);
+        out << "{\n  \"name\": \"Unsupported\"\n}\n";
+    }
+    auto unsupported = RunnerSecurity::signPackage(
+        unsupportedManifest, seed, "sha256-rsa", "Arestrix Enterprise Security", "key", true);
+    CHECK(unsupported.ok == false);
+    CHECK(unsupported.error.find("nao suportado") != std::string::npos);
 
     fs::remove_all(tempRoot);
 }

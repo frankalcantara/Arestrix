@@ -173,7 +173,7 @@ Todo pipeline voltado a produzir entregáveis (gráficos vetoriais, relatórios,
   - **Texto / Markdown:** Leitor formatado de documentos técnicos e relatórios com realce de sintaxe e cópia em um clique.
   - **PDF e JSON:** Visualização estruturada com indentação limpa e botão para abertura direta no leitor nativo do sistema operacional.
 - **Aba Artefatos no Painel Inferior:** Ao lado do *Terminal* e da *Telemetria*, a aba *Artefatos* exibe a contagem de entregáveis em tempo real e permite alternar entre visualização gráfica e código, copiar o conteúdo ou abrir a pasta `exports/` no Windows Explorer com um clique.
-- **Operação via Assistente Local (Chat):** O assistente de chat nativo do Studio é integrado ao ciclo de vida de artefatos pelas ferramentas `list_artifacts` e `get_artifact`, sendo capaz de inspecionar a saída produzida e reportar conclusões ao usuário. Ele também tem `memory_inspect` para memória de projeto, workspace e vértice, `memory_search` para consulta somente leitura (híbrida ou travessia em grafo quando ligada), e as ações confirmadas `memory_review_proposal`, `memory_declare_state_key`, `memory_unpromote_playbook` e `memory_retire_path`. O `memory_inspect` inclui propostas, fontes, facetas, caminhos, travessia, saúde e interruptores; hipóteses de ponte são informativas e não criam arestas automaticamente.
+- **Operação via Assistente Local (Chat):** O assistente de chat nativo do Studio é integrado ao ciclo de vida de artefatos pelas ferramentas `list_artifacts` e `get_artifact`, sendo capaz de inspecionar a saída produzida e reportar conclusões ao usuário. Ele também tem `memory_inspect` para memória de projeto, workspace, instituição e vértice, `memory_search` para consulta somente leitura (híbrida ou travessia em grafo quando ligada), e as ações confirmadas `memory_review_proposal`, `memory_declare_state_key`, `memory_unpromote_playbook` e `memory_retire_path`. O `memory_inspect` inclui propostas, fontes, facetas, caminhos, travessia, saúde e interruptores; hipóteses de ponte são informativas e não criam arestas automaticamente.
 
 ## Runner Standalone (Fase 1: Executável Independente)
 
@@ -223,9 +223,12 @@ Por diretriz rígida de segurança e conformidade, **nenhum segredo, senha ou ch
 A Fase 2 estabelece os pilares de segurança corporativa, integridade criptográfica e homologação para equipes de TI e Segurança da Informação (SecOps).
 
 ### 1. Validação Criptográfica de Pacotes (Fail-Closed)
-- **Hash Canônico SHA-256 e HMAC-SHA256 / Ed25519:** Cada pacote gerado recebe um hash criptográfico canônico do manifesto do pipeline.
-- **Assinatura Desanexada e no Manifesto:** O arquivo `runner_manifest.json` recebe a seção `"signature"` e opcionalmente emite o arquivo `runner_manifest.json.sig`.
-- **Execução Estrita (Fail-Closed):** Quando `"requiredForExecution": true`, o Runner verifica a integridade e autenticidade da assinatura digital antes de inicializar o runtime. Qualquer divergência de hash, corrupção de dados ou ausência de assinatura corporativa autorizada bloqueia a execução imediatamente com log explícito de auditoria.
+- **Ed25519 (recomendado):** O manifesto do runner é canonicalizado e assinado com Ed25519. A seed privada é fornecida fora do pacote por `ARESTRIX_RUNNER_SIGNING_KEY` ou `ARESTRIX_RUNNER_SIGNING_KEY_FILE` e nunca é gravada no manifesto, projeto ou repositório.
+- **Assinatura no Manifesto e Desanexada:** O `runner_manifest.json` recebe a seção `"signature"` e o arquivo `runner_manifest.json.sig` é emitido.
+- **Trust anchor:** A verificação exige a chave pública Ed25519. Informe-a por `ARESTRIX_RUNNER_PUBLIC_KEY` / `ARESTRIX_RUNNER_PUBLIC_KEY_FILE` ou compile-a no Studio com `-DARESTRIX_RUNNER_TRUST_ANCHOR=<hex>`. Em produção, prefira a chave compilada: uma chave presente apenas no `run.bat` pode ser trocada junto com o pacote.
+- **Execução Estrita (Fail-Closed):** Quando `"requiredForExecution": true`, o Runner verifica a assinatura antes de inicializar o runtime. Ausência de chave, assinatura ausente, payload modificado ou assinatura inválida bloqueiam a execução.
+- **Fluxo de CLI:** `arestrix-cli runner-keygen` gera o par seed/chave pública; `arestrix-cli sign-runner` assina um manifesto; `arestrix-cli verify-runner` verifica em CI ou operação.
+- **HMAC-SHA256 legado:** Suportado apenas para pacotes antigos e proibido com `requiredForExecution`. Novas implantações devem usar Ed25519.
 
 ### 2. Integração com Cofres Corporativos (Zero Secrets em Disco e Memória)
 Os agentes e pipelines corporativos não precisam e **não devem** manter chaves de API ou segredos gravados em arquivos locais:

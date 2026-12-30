@@ -12,7 +12,7 @@ import type { ISerializedTemplatePlugin } from '../templates/AgentTemplateTypes.
 export type LibraryScope = 'studio' | 'workspace' | 'project';
 export type LibraryKind = 'builtin' | 'local' | 'repository';
 export type LibrarySourceKind = 'builtin' | 'github' | 'local-folder' | 'workspace';
-export type LibraryAssetKind = 'skill' | 'mcp' | 'agent-template' | 'graph-template';
+export type LibraryAssetKind = 'skill' | 'mcp' | 'agent-template' | 'pipeline';
 export type LibraryTrust = 'official' | 'verified' | 'community' | 'local';
 export type LibraryAssetStatus = 'available' | 'installed' | 'pinned' | 'disabled';
 export type LibraryAuditVerdict = 'APPROVE' | 'CAUTION' | 'REJECT' | 'PENDING';
@@ -103,7 +103,48 @@ export interface IAgentTemplatePayload {
   template: ISerializedTemplatePlugin;
 }
 
-export type ILibraryAssetPayload = ISkillAssetPayload | IMcpAssetPayload | IAgentTemplatePayload;
+export interface IPipelineAssetPayload {
+  kind: 'pipeline';
+  template: ISerializedTemplatePlugin;
+}
+
+export type ILibraryAssetPayload = ISkillAssetPayload | IMcpAssetPayload | IAgentTemplatePayload | IPipelineAssetPayload;
+
+export interface ILibraryAssetRelease {
+  version: string;
+  hash: string;
+  at: string;
+  note?: string;
+}
+
+export type LibraryCommercialTier = 'free' | 'pro' | 'enterprise';
+
+/** Declaração de acesso comercial de um asset; ausente significa uso livre. */
+export interface ILibraryAccessPolicy {
+  requiresEntitlement?: boolean;
+  productId?: string;
+  tier?: LibraryCommercialTier;
+}
+
+export interface ILibraryEntitlementClaim {
+  productId: string;
+  subject: string;
+  tier: LibraryCommercialTier;
+  /** Quando presente, a licença vale apenas para estes assets. */
+  assetIds?: string[];
+  seats?: number;
+  issuedAt: string;
+  expiresAt?: string;
+  features?: string[];
+}
+
+export interface ILibrarySignedEntitlement {
+  format: 'arestrix-entitlement';
+  version: 1;
+  claim: ILibraryEntitlementClaim;
+  /** Assinatura Ed25519 em base64url sobre o JSON canônico da claim. */
+  signature: string;
+}
 
 export interface ILibraryAsset {
   id: string;
@@ -118,6 +159,12 @@ export interface ILibraryAsset {
   provenance: ILibraryAssetProvenance;
   audit: ILibraryAssetAudit;
   payload: ILibraryAssetPayload;
+  /** Política comercial; ausente mantém o asset utilizável sem entitlement. */
+  access?: ILibraryAccessPolicy;
+  /** Nota da última alteração de conteúdo. */
+  changelog?: string;
+  /** Versões anteriores, da mais antiga para a mais recente. */
+  history?: ILibraryAssetRelease[];
   /** Metadados do blob remoto; o conteúdo só é baixado sob demanda. */
   remote?: {
     path: string;

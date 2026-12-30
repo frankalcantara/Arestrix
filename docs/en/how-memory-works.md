@@ -669,8 +669,10 @@ The reproducible evaluation compares lexical, hybrid fallback, facets +
 traversal, paths + serving and routing in `shadow`, always over the same frozen
 knowledge and budget. The report records tokens, calls, brief, hits and
 fingerprints. No experimental switch becomes enabled by default: `pathServing`,
-`traversal`, `routing.mode` and `bridges` remain `off` until a real-data
-measurement shows a justified gain and cost.
+`traversal`, `routing.mode` and `bridges` remain `off`. The curated corpus, the
+corpus derived from the 14 examples and the real binary-routing A/B are complete,
+but a real customer measurement is still needed to justify enabling them by
+default.
 
 ## 8.2 Real-provider validation
 
@@ -692,10 +694,17 @@ receives a long manual in the prompt; the other receives a short prompt and the
 same truth from memory. Both answered `ORION-42`. The context arm used 24,718
 prompt tokens; the memory arm used 3,228, an 87% reduction.
 
+**Real embeddings** (`scripts/memory_embeddings_eval.py`): EmbeddingGemma 2 and
+Qwen3-Embedding-4B were measured on a local endpoint with 16 documents and 16
+queries. EmbeddingGemma 2 reached recall@1 0.875 and 134 ms p50; Qwen3 at 768
+reached 0.813 and 8.5 s on CPU. Both passed `embeddings test` and 4/4
+reindexing. Report:
+[`memory-embeddings-live.md`](../quality/memory-embeddings-live.md).
+
 Memory reduces the **static** context a project must send. Context compaction now
 also reduces the **conversation history** of one long run, but the switch remains
-off by default until broader real-data measurement. The remaining work is tracked
-in [memory-pending.md](memory-pending.md).
+off by default until broader measurement. The remaining work is tracked in the
+[roadmap](roadmap.md).
 
 ## 9. Retention, security and scope
 
@@ -781,6 +790,7 @@ sources/passages, claims, lenses/facets, paths, path serving, traversal, routing
 switches remain opt-in and off by default; the final evaluation is recorded in
 `tests/fixtures/memory-eval-v1-report.json`.
 
-Validation with real providers and multi-process coordination are operational pending items. The A/B
-harness is implemented in `memory ab run` and runs with the simulated provider in the e2e. See
-[`pending.md`](pending.md).
+Real embedding validation is complete on a local endpoint; a production endpoint,
+customer data and multi-process coordination are still pending. The A/B harness
+is implemented in `memory ab run` and runs with the simulated provider in the
+e2e. See the [roadmap](roadmap.md).

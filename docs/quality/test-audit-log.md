@@ -1,11 +1,12 @@
 # Registro de Auditoria e Integridade de Testes (Test Audit Log)
 
-> **Aplica-se a:** Arestrix Beta 2.3 (`2.3.0-beta.2`) · Última revisão: 2026-11-13
+> **Aplica-se a:** Arestrix 2.10 (`2.10.0`) · Última revisão: 2026-11-13
 
 Este documento registra o histórico cronológico das rodadas de testes automatizados, verificações de segurança e auditorias de integridade do **Arestrix**, organizadas da **mais recente para a mais antiga**.
 
-> O Beta 2.3 está registrado como pré-release. O instalador foi implementado; a matriz
-> obrigatória e as validações pendentes estão em [Plano de testes do Beta 2.3](beta2.3-test-plan.md).
+> O Beta 2.3 está registrado como histórico. A matriz canônica atual é o
+> [Plano de testes de release 2.8](release-test-plan.md); o instalador foi implementado e as
+> validações pendentes estão nesse documento.
 
 O Arestrix adota a filosofia de integridade estrita (*fail-closed*): nenhuma funcionalidade é considerada concluída ou pronta para ambiente corporativo sem aprovação completa em todas as categorias de validação.
 
@@ -28,7 +29,7 @@ Para garantir clareza executiva e cobertura técnica aprofundada, as suítes de 
 
 ## Histórico Cronológico de Auditorias
 
-### Rodada #009 - 2026-11-13 (pacote Debian 2.10.0)
+### Rodada #010 - 2026-11-13 (pacote Debian 2.10.0)
 
 - **Commit:** branch `feat/deb-package` sobre `34e439a`; publicado como `v2.10.0`
 - **Release:** [v2.10.0](https://github.com/frankalcantara/Arestrix/releases/tag/v2.10.0) (Windows x64, Linux x64 e `.deb` amd64)
@@ -53,7 +54,7 @@ Para garantir clareza executiva e cobertura técnica aprofundada, as suítes de 
 - [ ] Publicar o `.deb` e o tarball Linux no GitHub Release (o workflow de tag publica apenas Windows).
 - [ ] Repetir a validação em máquina limpa do instalador Windows e a matriz macOS.
 
-### Rodada #008 - 2026-11-13 (validação e release Linux 2.9.0)
+### Rodada #009 - 2026-11-13 (validação e release Linux 2.9.0)
 
 - **Commit:** branch `chore/linux-release-validation` sobre `ff44b63` (pós-2.8.0); merge `fb073a0`, publicado como `v2.9.0`
 - **Release:** [v2.9.0](https://github.com/frankalcantara/Arestrix/releases/tag/v2.9.0) (Windows x64 e Linux x64)
@@ -86,9 +87,42 @@ No Linux, o FastWebUI tenta abrir o navegador antes do WebView e considera `xdg-
 - [ ] Job de empacotamento Linux no CI e matriz macOS.
 - [ ] Repetir a instalação limpa, upgrade e desinstalação do instalador Windows.
 
-### Rodada #007 - 2026-11-11 (validação pós-2.7.0: A/B live, LIB-M-01 e instalador)
-- **Commit:** árvore de trabalho sobre `0027182` (2.7.0 + scripts de validação e documentação)
-- **Status Geral:** `APROVADO NO ESCOPO AUTOMATIZADO; CONFIRMAÇÃO NATIVA E MÁQUINA LIMPA PENDENTES`
+### Rodada #008 - 2026-11-12 (gate de release 2.8 limpo)
+
+- **Commit:** `b805585a1a4722c567dcdfbd1891227c8527343a` (árvore limpa).
+- **Status Geral:** `APROVADO NO ESCOPO AUTOMATIZADO; DISTRIBUIÇÃO E HOMOLOGAÇÃO MANUAL PENDENTES`
+- **Ambiente de Teste:** Windows 11 (x64) | Node.js v24.11.1 | Vitest v5.0.5 | Vite v8.3.5 |
+  Visual Studio 2026 / MSVC C++20 | Python 3.11.9
+- **Métricas Globais:** 82 arquivos / 650 testes Vitest | 4.299/4.299 C++ | tutorial + 14 exemplos |
+  25 artefatos | 131 componentes no SBOM | 0 falhas
+
+#### Cobertura desta rodada
+
+| Área | Evidência |
+| :--- | :--- |
+| **Gate completo** | `py scripts/release_check.py` (inclui `--full --e2e`): `status=passed`, `dirty=false`, `dirtyAfter=false` |
+| **Frontend** | `npm test`: 82 arquivos / 650 testes; `tsc` limpo; `npm run build` aprovado |
+| **Nativo C++20** | CTest 1/1; 4.299/4.299 verificações; build com `ARESTRIX_ENABLE_HARDENING=ON` |
+| **Checks estáticos** | version, local assets, secrets, skill references e licenças de terceiros |
+| **E2E** | tutorial, 14 exemplos, memória avançada e agente de claims |
+| **Bibliotecas** | `homologation:libraries:live` e captura web LIB-M-01; 2 casos manuais pendentes |
+| **Artefatos** | `release-manifest.json`, `SHA256SUMS` (25/25 verificados) e `SBOM.json` |
+| **Plano canônico** | [`release-test-plan.md`](release-test-plan.md) |
+
+#### Pendências para promoção
+
+- [ ] Instalação limpa, upgrade e desinstalação do candidato 2.8.0.
+- [ ] Intune/SCCM e perfil sem privilégios administrativos no candidato 2.8.0.
+- [ ] Pacote Linux e E2E Linux.
+- [ ] Matriz de CI obrigatória na proteção da `main` (hoje `required_status_checks=null`).
+- [ ] Catálogo remoto assinado e hospedagem.
+- [ ] LIB-M-03, LIB-M-04, confirmação nativa de LIB-M-01 e captura do seletor.
+- [ ] Homologação manual do Studio.
+- [ ] Publicação de checksums, SBOM, notices e notas de release.
+
+### Rodada #007 - 2026-11-11/12 (validação pós-2.7.0 e 2.8.0: A/B live, LIB-M-01, gate e roteamento)
+- **Commit:** árvore de trabalho sobre `ff44b63` (2.8.0 + scripts e documentação)
+- **Status Geral:** `APROVADO NO ESCOPO AUTOMATIZADO; CONFIRMAÇÃO NATIVA, PROJETOS REAIS E MÁQUINA LIMPA PENDENTES`
 - **Ambiente de Teste:** Windows 11 (x64) | Inno Setup 6.7.3 | WebView2 157.0.4341.42 | VC++ 14.51.36247.00 | DeepSeek Chat (provedor real)
 
 #### Cobertura desta rodada
@@ -100,23 +134,45 @@ No Linux, o FastWebUI tenta abrir o navegador antes do WebView e considera `xdg-
 | **Tracy F1** | `ARESTRIX_ENABLE_TRACY` e `dev.py --tracy`; build OFF e ON com `4.259/4.259` verificações; cache final em `OFF`; zona `agent.run` em `rt/Profiling.hpp` |
 | **MemoryGate** | `off`/`shadow`/`enforce`; shadow registrou 19 decisões com `applied=false`; com Jev (`jev-latest`, System One), confirmação de 3 repetições: paridade ON 1,000 com 1,48× tokens e 1,08× latência, valor ON 1,000 × 0,000 com 1,58×/1,09×, gate 271,6/420,3 ms, 120 execuções por suíte; DeepSeek histórico em 1,34×/1,16× e 1,47×/1,19× |
 | **Cenários de memória** | Propriedades do Projeto → Memória: Consultar (`gate=brief`), Consultar e Decidir (padrão, `gate=enforce` com Jev) e Aprender com aprovação; memória ligada por padrão; “Personalizado” derivado ao alterar campo avançado; sem botão de configuração avançada |
+| **Nível institucional** | `memory_inspect` aceita `institution` e inclui o nível em `all`; `MemoryService::institutionStatus` lê o escopo `institution:<id>` pai do workspace e retorna lições, playbooks, arestas, aliases e banco; sem escopo, `configured=false` com `institution_not_configured`; testes C++ de status e do assistente passaram |
 | **Exemplos migrados** | 14 projetos/pipelines com memória ligada no cenário Consultar e Decidir; exemplos 04/05 mantêm `learn` com gate `shadow`; `e2e_examples.py` passou 14/14 |
 | **Diagnóstico do custo ON** | 20/20 traces do ensaio fizeram `memory_search` (1,8 busca/trace); o brief injetado tem ~451 caracteres. O custo vem das buscas do agente, não do brief |
-| **Interruptores avançados** | `scripts/memory_advanced_eval.py`: 10 tarefas × 7 variantes × 3 repetições, sem modelo. `pathServing` recall/precisão 1,000; `traversal` recall 1,000/precisão 0,500; `bridges` 1 hipótese e 0 arestas; `routing.shadow` mantém o tier e `binary` escolhe local/fronteira. Relatório em `docs/quality/memory-advanced-ab.md` · [consolidado](../pt-BR/resultados-testes-memoria.md) |
+| **Interruptores avançados** | `scripts/memory_advanced_eval.py`: 10 tarefas × 7 variantes × 3 repetições, sem modelo. `pathServing` recall/precisão 1,000; `traversal` recall 1,000/precisão 0,500; `bridges` 1 hipótese e 0 arestas; `routing.shadow` mantém o tier e `binary` escolhe local/fronteira. `scripts/memory_examples_eval.py`: 14 projetos × 3 repetições; caminho 1,000/1,000; travessia recall 1,000 e precisão 0,300–1,000; 5 pontes propostas e 0 arestas; roteamento correto nos 14. Relatórios em `docs/quality/memory-advanced-ab.md` e `docs/quality/memory-examples-advanced-ab.md` · [consolidado](../pt-BR/resultados-testes-memoria.md) |
+| **Roteamento binário real** | `scripts/routing_binary_eval.py`: 7 tarefas × 2 repetições × 3 braços com `deepseek-flash` (local) e `deepseek-v4-pro` (fronteira); aprovação 1,000 nos três; local 18.819 tokens/3.763,80; frontier 27.805/27.805,00; binary 28.458/20.444,40, com 8 decisões `local_large` e 6 `frontier`; binário 26,5% abaixo da fronteira e 5,43× o local; `tests/fixtures/routing-binary-report.json` |
+| **Embeddings reais** | `scripts/memory_embeddings_eval.py`: EmbeddingGemma 2 (768, GPU) e Qwen3-Embedding-4B (2560→768, CPU), 16 documentos × 16 consultas × 3 repetições; recall@1 0,875/0,813, recall@3 1,000 nos dois, p50 134 ms/8.474 ms; `embeddings test` e reindexação 4/4 nos dois; endpoint desligado retorna `ok=false`; `tests/fixtures/memory-embeddings-live-report.json` |
+| **Biblioteca de agentes** | Categoria **Agentes** na Biblioteca de Vértices com três agentes embutidos; `agentSettings` completo preservado; agentes de biblioteca entram como `presetLocked` (configuração somente leitura, runtime normal de `agent`) e podem ser duplicados como vértices editáveis; pipeline atual, `pipelines/*.json` externo ou pasta de projeto com `pipelines/main.json` pode ser importado como asset do tipo `pipeline`, com interface de entrada nomeada, parâmetros tipados, arquivos separados por saída, subflows/chamadas aninhadas e versionamento com `changelog`/histórico; o vértice guarda `librarySource` e o Inspetor aplica atualizações da biblioteca de forma desfazível; licenças SPDX têm allowlist normalizada e entitlements offline Ed25519 são verificáveis sem bloquear assets livres |
 | **Agente de claims** | `scripts/e2e_memory_claim_agent.py`: pipeline temporário, agente registrado, provedor HTTP falso; 1 candidato, 1 extraído, 1 proposta, 0 falhas; seletor em Propriedades e salvamento `{id, graph, node}`; validação manual no Studio: 3 agentes listados, `Especialista_A` persistiu após reabrir e o bug de ordem de chaves JSON foi corrigido |
 | **Bibliotecas LIB-M-01** | `scripts/capture-libraries-homologation.mjs`: temas claro/escuro, 1024/1800 px, árvore com PENDING/APPROVE/REJECT, sem overflow e canvas escuro; capturas em `docs/assets/screenshots/libraries-*.webp` |
 | **Instalador 2.7.0** | `arestrix-2.7.0-windows-x64-setup.exe` (62.866.760 bytes, SHA-256 `f4067105…f3f80a`); instalação silenciosa, `arestrix-cli`/`arestrix-memory` 2.7.0, `project validate`, abertura do Studio, upgrade 2.1.0-beta.1 → 2.7.0 preservando projeto do usuário e desinstalação completa |
 | **Pacote portátil 2.7.0** | `arestrix-2.7.0-windows-x64.zip` (90.100.073 bytes, 4.912 arquivos), SHA-256 `bb88bee8…e327f33` |
+
+- **Métricas Globais (2026-11-12):** 82 arquivos de teste | 650 testes Vitest | 4.299/4.299 verificações C++ | tutorial E2E + 14 exemplos | 0 falhas automatizadas
 
 #### Pendências para promoção
 
 - [ ] Confirmar LIB-M-01 na aplicação nativa (a evidência desta rodada é da camada web).
 - [ ] LIB-M-03 (instalação limpa/upgrade preservando bibliotecas) e LIB-M-04 (offline após cache).
 - [ ] Instalação em máquina realmente limpa (apenas runtime VC++) e Intune/SCCM.
-- [x] Medição de mecanismos dos interruptores experimentais (`pathServing`, `traversal`, `bridges`, `routing`) com corpus próprio.
-- [ ] Repetir o corpus de interruptores em projetos reais e medir qualidade/custo de `routing.mode=binary` com o modelo escolhido.
+- [x] Medição de mecanismos dos interruptores experimentais (`pathServing`, `traversal`, `bridges`, `routing`) com corpus próprio e com os 14 exemplos.
+- [x] Medição de qualidade/custo de `routing.mode=binary` com o modelo escolhido (7 tarefas, 2 repetições; paridade de qualidade e custo abaixo da fronteira).
+- [x] Validação de qualidade/latência com EmbeddingGemma 2 e Qwen3-Embedding-4B reais em endpoint local (16 documentos, 3 repetições; reindexação 4/4).
+- [ ] Repetir o corpus de interruptores em projetos reais de cliente; os 14 exemplos são um corpus derivado, não dados de cliente.
 - [x] Confirmação de 3 repetições do `memory.gate` com Jev (`run 2026-11-12`, 120 execuções por suíte).
 - [x] Pacote Linux validado em Ubuntu 24.04/WSL2 (Rodada #008); matriz de CI Linux está no `native-linux`, macOS continua pendente.
+
+#### Atualização da Fase 7 — 2026-11-12
+
+| Área | Evidência |
+| :--- | :--- |
+| **Gate integrado** | `npm run homologation:libraries:live`: 11 arquivos Vitest / 58 testes, 46/46 C++ com mock, 2/2 smoke live e captura web LIB-M-01 integrada; `status=passed-automated`, `pendingManual=2` |
+| **UI web LIB-M-01** | Captura headless em temas claro/escuro, larguras 1024/1800 px, árvore com PENDING/APPROVE/REJECT, sem overflow e canvas escuro; relatório `lib-m-01.json` em `release/homologation/2026-11-12T21-55-01-125Z-149461b1/` |
+| **Correções do runner** | Logs da matriz agora apontam para arquivos existentes; smoke live opcional não rebaixa mais o status; `--no-native` continua `partial`; `--no-ui` disponível |
+
+- [x] LIB-M-01 aprovado na camada web pelo gate (confirmação nativa pendente).
+- [x] LIB-M-02 aprovado manualmente em 2026-10-27.
+- [ ] LIB-M-03 (instalação limpa/upgrade preservando bibliotecas).
+- [ ] LIB-M-04 (offline após sincronização/cache).
+- [ ] Confirmação nativa de tema/tamanhos e captura do seletor no agente.
 
 ### Rodada #006 - 2026-11-10 (pré-release 2.7.0, correções da memória)
 - **Commit:** árvore de validação pré-release `2.7.0` (hash do merge registrado no GitHub)
@@ -179,7 +235,7 @@ O `doctor` de um projeto que mistura ingestão de fontes com lições e proposta
 #### Pendências para promoção
 
 - [ ] Instalação limpa, upgrade e desinstalação em máquina Windows.
-- [ ] Matriz manual 2.1-2.10 do [Plano de testes do Beta 2.3](beta2.3-test-plan.md).
+- [ ] Matriz manual do [Plano de testes de release 2.8](release-test-plan.md).
 
 ### Rodada #004 — 2026-10-27 (release 2.3.0-beta.1)
 - **Commit:** árvore de release `2.3.0-beta.1` (hash registrado no GitHub após o push)
@@ -313,7 +369,7 @@ O `doctor` de um projeto que mistura ingestão de fontes com lições e proposta
 | **5. Protocolo MCP & Conectores** | `mcp-protocol.spec.ts`, `mcp-vertex.spec.ts`, `mcp-tool-picker.spec.ts` | 26 | **PASS** |
 | **6. Interface Office 365 & Gerenciador Janelas** | `office-ribbon-interface.spec.ts`, `office-workspace-interface.spec.ts`, `modal-window-manager.spec.ts`, `open-screen.spec.ts`, `assistant-panel.spec.ts`, `global-defaults-modal.spec.ts`, `code-modal-monaco.spec.ts` | 58 | **PASS** |
 | **7. Tipografia Nítida & Internacionalização** | `i18n.spec.ts`, `node-view-typography.spec.ts`, `svg-node-view.spec.ts`, `node-action-tooltips.spec.ts`, `graphviz-export.spec.ts` | 34 | **PASS** |
-| **8. Gestão de Projetos & Sincronização Git** | `project-management.spec.ts`, `project-creation-hash.spec.ts`, `save-as-arestrix.spec.ts`, `git-sync.spec.ts`, `generic-pi-import.spec.ts`, `pi-modal-tabs.spec.ts`, `pi-project-importer.spec.ts`, `examples-valid.spec.ts` | 32 | **PASS** |
+| **8. Gestão de Projetos & Sincronização Git** | `project-management.spec.ts`, `project-creation-hash.spec.ts`, `save-project.spec.ts`, `git-sync.spec.ts`, `generic-pi-import.spec.ts`, `pi-modal-tabs.spec.ts`, `pi-project-importer.spec.ts`, `examples-valid.spec.ts` | 32 | **PASS** |
 | **Total Consolidado** | **42 arquivos de especificação** | **300** | **100% OK** |
 
 #### Verificações Complementares de Segurança & Build

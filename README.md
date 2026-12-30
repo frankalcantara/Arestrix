@@ -113,7 +113,8 @@ graph canvas; Arestrix validates it, generates C++20 source and compiles it with
   The advanced multigraph is implemented as opt-in: sources/passages, validated claims, lenses and
   facets, canonical paths with serving and shortcuts, bounded beam traversal, local/frontier routing
   and interdomain bridge hypotheses. Telemetry lives in a separate database. The experimental
-  switches remain off pending real-data measurement. See [pending items](docs/en/pending.md) and
+  switches remain off; measurement is complete on the curated corpus, the 14 examples and the real
+  embedding endpoints. See [roadmap and known limitations](docs/en/roadmap.md) and
   [how memory works](docs/en/how-memory-works.md).
 - **Arestrix Library** - audited skill, MCP and template assets with Studio, Workspace and Project
   scopes, project pins, built-in/workspace imports and a native GitHub source with commit pin,
@@ -188,7 +189,7 @@ python scripts/e2e_examples.py
 | [Examples](examples/README.md) | Fourteen runnable projects, from a two-agent pipeline to callable subflows, flow Call vertices, asynchronous and parallel calls, generated forms, project memory, web research and reversible context compression. |
 | [Test audit log](docs/quality/test-audit-log.md) | Chronological test rounds and integrity audits. |
 | [Release gate](docs/en/release.md) | Reproducible validation, SHA-256 manifest and SBOM before distribution. |
-| [Beta 2.3 test plan](docs/quality/beta2.3-test-plan.md) | Registered Beta 2.3 scope and remaining acceptance tests (in Portuguese). |
+| [Release 2.8 test plan](docs/quality/release-test-plan.md) | Current release matrix, evidence and remaining acceptance tests (in Portuguese). |
 | [Changelog](CHANGELOG.md) | Release history, changes and known limitations. |
 
 ## Project status
@@ -199,7 +200,7 @@ may still change between minor releases. See the [changelog](CHANGELOG.md) for t
 limitations. The Windows installer and the Linux tarball and `.deb` are generated and validated;
 clean-machine validation, the Linux AppImage and the macOS matrix are still pending. Track them in the
 [test audit log](docs/quality/test-audit-log.md) and the
-[Beta 2.3 test plan](docs/quality/beta2.3-test-plan.md).
+[Release 2.8 test plan](docs/quality/release-test-plan.md).
 
 ## Security
 

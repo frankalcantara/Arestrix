@@ -2,14 +2,15 @@
 
 > **Status:** automação implementada e executada em 2026-10-27 com `status=passed-automated`.
 > **Escopo desta rodada:** Bibliotecas, assets e fonte GitHub.
-> **Atualização de 2026-11-11:** LIB-M-01 revalidado de forma automatizada na camada web
-> (`scripts/capture-libraries-homologation.mjs`): temas claro/escuro, larguras 1024/1800 px,
-> árvore com assets PENDING/APPROVE/REJECT e canvas escuro. A confirmação na aplicação nativa
-> continua pendente.
+> **Atualização de 2026-11-12:** o gate `npm run homologation:libraries` passou a executar
+> automaticamente o caso LIB-M-01 (captura de UI web em temas claro/escuro e larguras 1024/1800 px),
+> além de Vitest, C++ com mock e smoke live opcional. A matriz agora reflete LIB-M-01 aprovado na
+> camada web e LIB-M-02 aprovado manualmente. Restam **LIB-M-03 (instalação/upgrade)** e
+> **LIB-M-04 (offline)**, além da confirmação de LIB-M-01 na aplicação nativa.
 > **Pendente para promoção:** confirmação nativa de tema/tamanhos, instalação/upgrade e offline.
 > Navegação por teclado e foco foi aprovada manualmente em 2026-10-27.
 > **Plano mestre:** [`libraries-plan.md`](./libraries-plan.md), seção 11, Fase 7.
-> **Matriz de release:** [`beta2.3-test-plan.md`](./beta2.3-test-plan.md), seção 2.10.
+> **Matriz de release:** [`release-test-plan.md`](./release-test-plan.md), seção 3.6 e homologação manual.
 
 ## 1. Objetivo
 
@@ -22,7 +23,7 @@ Demonstrar, de forma repetível no mesmo commit, que o fluxo de Bibliotecas:
 5. rejeita conteúdo hostil, licença proibida, path traversal e excesso de tamanho;
 6. responde de forma estável a 404, rate limit e limite de tamanho;
 7. preserva o comportamento offline e a migração legada;
-8. produz evidências auditáveis para a promoção do Beta 2.3.
+8. produz evidências auditáveis para a promoção do release 2.8.
 
 Esta rodada **não** substitui a homologação manual de interface nem a instalação em máquina limpa.
 Ela fecha o gate determinístico e deixa os itens manuais explicitamente pendentes.
@@ -31,7 +32,7 @@ Ela fecha o gate determinístico e deixa os itens manuais explicitamente pendent
 
 | Camada | O que valida | Como | Quando falha |
 | :--- | :--- | :--- | :--- |
-| Frontend/integração | Modelo, store, serviço, gate, árvore, seletor, pins, migração e i18n | Vitest, 8 arquivos focados | Bloqueia a rodada |
+| Frontend/integração | Modelo, store, serviço, gate, árvore, seletor, pins, migração, licença, entitlement e i18n | Vitest, 11 arquivos focados (58 testes) | Bloqueia a rodada |
 | Nativo/mock | URL, commit pin, árvore, licença, download, 404, rate limit e tamanho | C++ com GitHub falso em loopback | Bloqueia a rodada |
 | Live opcional | Contrato real do GitHub público | `fetch_library_source` contra `octocat/Hello-World` | Falha separada; não mascarado pelo mock |
 
@@ -120,7 +121,7 @@ Estes casos exigem a aplicação nativa e evidência visual. A pasta
 
 | ID | Caso | Critério | Status |
 | :--- | :--- | :--- | :--- |
-| LIB-M-01 | Tema claro/escuro e larguras 1024/1800 px | Árvore, detalhe e seletor legíveis, sem corte ou sobreposição | Reprovado em 2026-10-27. Correção aplicada; **aprovado de forma automatizada na camada web em 2026-11-11** (`scripts/capture-libraries-homologation.mjs`). Falta confirmar na aplicação nativa. |
+| LIB-M-01 | Tema claro/escuro e larguras 1024/1800 px | Árvore, detalhe e seletor legíveis, sem corte ou sobreposição | Reprovado em 2026-10-27. Correção aplicada; **aprovado de forma automatizada na camada web em 2026-11-12**, agora dentro de `npm run homologation:libraries`. Falta confirmar na aplicação nativa. |
 | LIB-M-02 | Navegação por teclado e foco visível | Tab/Shift+Tab, Enter, Esc e foco consistente em árvore, detalhe e modal | **Aprovado em 2026-10-27.** |
 | LIB-M-03 | Instalação limpa e upgrade | Instala, abre, preserva projetos e bibliotecas; desinstala sem resíduo crítico | Pendente. |
 | LIB-M-04 | Offline após sincronização/cache | Assets já instalados continuam utilizáveis sem rede; erro de rede é claro | Pendente. |
@@ -130,7 +131,7 @@ Checklist mínimo de evidência manual:
 - [x] Teclado e foco validados manualmente em 2026-10-27 (LIB-M-02).
 - [x] Captura da tela de Bibliotecas no Studio em tema claro (`docs/assets/screenshots/libraries-tree-light.webp`, 2026-11-11).
 - [x] Captura da mesma tela em tema escuro, com canvas e vértices escuros (`docs/assets/screenshots/libraries-tree-dark.webp` e `libraries-canvas-dark.webp`, 2026-11-11).
-- [x] Captura da árvore com um asset `PENDING`, um aprovado e um rejeitado (evidência automatizada de 2026-11-11).
+- [x] Captura da árvore com um asset `PENDING`, um aprovado e um rejeitado (evidência automatizada de 2026-11-12 no gate).
 - [ ] Captura do seletor no agente com asset de biblioteca.
 - [ ] Captura/log da instalação limpa e do upgrade.
 - [ ] Captura/log do uso offline.
@@ -144,8 +145,10 @@ Cada execução cria `release/homologation/<runId>/` com:
 | `environment.json` | Commit, dirty tree, SO, Node, binários e opções |
 | `homologation-report.json` | Status, estágios, matriz e pendências manuais |
 | `matrix.csv` | Matriz achatada para conferência rápida |
-| `frontend-e-integracao-vitest-.log` | Saída do Vitest |
-| `c-mock-github-.log` | Saída do C++ com mock |
+| `frontend-e-integracao-vitest.log` | Saída do Vitest |
+| `c-mock-github.log` | Saída do C++ com mock |
+| `ui-web-lib-m-01.log` | Saída da captura web LIB-M-01 |
+| `lib-m-01.json` + `screenshots/` | Relatório e capturas de tema/tamanhos |
 | `mock-github-requests.json` | Requisições recebidas pelo mock |
 | `cpp-smoke-github-live.log` | Saída do smoke live, quando `--live` |
 
@@ -155,7 +158,7 @@ homologação ou ao artefato de release, não commitadas.
 ## 7. Como executar
 
 ```bash
-# Gate determinístico completo (frontend + C++ com mock)
+# Gate determinístico completo (Vitest + C++ com mock + captura web LIB-M-01)
 npm run homologation:libraries
 
 # Inclui o manifesto real do GitHub
@@ -163,6 +166,9 @@ npm run homologation:libraries:live
 
 # Apenas frontend, em ambiente sem binário nativo
 node scripts/homologation-libraries.mjs --no-native
+
+# Pula a captura web (ambiente sem navegador ou dist)
+node scripts/homologation-libraries.mjs --no-ui
 ```
 
 O runner não compila nada por conta própria. Antes da execução nativa, o binário
@@ -176,10 +182,11 @@ A Fase 7 pode ser considerada concluída quando:
 
 1. `npm run homologation:libraries` termina com `status=passed-automated` (sem `--no-native`);
 2. o mesmo commit tem `npx tsc --noEmit`, `npm test`, C++ completo e `npm run build` verdes;
-3. os 3 casos manuais pendentes têm evidência anexada; LIB-M-02 já está aprovado;
+3. os 2 casos manuais pendentes (LIB-M-03 e LIB-M-04) têm evidência anexada, e LIB-M-01
+   tem confirmação nativa registrada; LIB-M-02 já está aprovado;
 4. o smoke live foi executado ao menos uma vez no commit candidato;
 5. não há falha P0/P1 conhecida;
-6. o resultado entra no `test-audit-log.md` e na seção 2.10 do plano Beta 2.3.
+6. o resultado entra no `test-audit-log.md` e na seção 3.6 do plano de release 2.8.
 
 `status=passed-automated` **não** é aprovação de release. A promoção continua bloqueada enquanto
 `pendingManual > 0` e enquanto o gate de release não tiver `dirty=false`.
@@ -188,7 +195,8 @@ A Fase 7 pode ser considerada concluída quando:
 
 - O mock não substitui o GitHub real para reprodutibilidade de rate limit, redirects e mudanças de
   contrato; por isso o smoke live é separado.
-- O runner não controla a WebView nem captura screenshots; os casos de UI continuam manuais.
+- O runner controla o preview web para LIB-M-01, mas não a WebView nativa; a confirmação nativa de
+  tema/tamanhos continua manual.
 - O mock não testa autenticação com PAT nem repositórios privados; isso permanece fora do MVP.
 - O tempo de execução nativo depende do build local e do cache do sistema; a matriz registra logs,
   não benchmarks.

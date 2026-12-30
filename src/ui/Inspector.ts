@@ -1,8 +1,12 @@
 import { Graph } from '../core/Graph.ts';
 import { INodeData, IPort, ISwitchSettings, SwitchMode, defaultSwitchSettings, IMcpVertexSettings, defaultMcpSettings, IOutputSettings, defaultOutputSettings, OutputArtifactType, defaultCallSettings, IInteractionSettings, IFormField, FormFieldType, defaultInteractionSettings, ICallVertexSettings, defaultCallVertexSettings } from '../core/types.ts';
 import { EventBus } from '../core/EventBus.ts';
-import { RemoveNodeCommand, RemoveEdgeCommand, UpdateNodeCommand, CompoundCommand } from '../core/history/GraphCommands.ts';
+import { RemoveNodeCommand, RemoveEdgeCommand, UpdateNodeCommand, CompoundCommand, AddNodeCommand } from '../core/history/GraphCommands.ts';
 import { AgentTemplateRegistry } from '../core/templates/AgentTemplateRegistry.ts';
+import { LibraryService } from '../core/libraries/LibraryService.ts';
+import type { ILibraryAsset } from '../core/libraries/types.ts';
+import { diffAgentSettings, diffGraphSchemas } from '../core/libraries/AssetDelta.ts';
+import type { ISerializedTemplatePlugin } from '../core/templates/AgentTemplateTypes.ts';
 import { t, translateMcpError } from '../i18n/index.ts';
 
 /**
@@ -370,10 +374,31 @@ export class Inspector {
   /**
    * Renderiza propriedades gerais do diagrama quando nenhum nó está selecionado
    */
+  private derivePresetAgent(node: INodeData): void {
+    const stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+    const copy: INodeData = JSON.parse(JSON.stringify(node));
+    copy.id = `${node.id}_edit_${stamp}`;
+    copy.label = `${node.label} (editável)`;
+    copy.position = {
+      x: node.position.x + 40,
+      y: node.position.y + 40,
+      z: node.position.z ?? 0
+    };
+    copy.presetLocked = false;
+    delete copy.presetId;
+    delete copy.templateId;
+    copy.inputs = copy.inputs.map((port, index) => ({ ...port, id: `${copy.id}_in_${index}` }));
+    copy.outputs = copy.outputs.map((port, index) => ({ ...port, id: `${copy.id}_out_${index}` }));
+    this.graph.commandManager.execute(new AddNodeCommand(this.graph, copy));
+    this.bus.emit('node:selected', copy);
+  }
+
   private renderEmpty(): void {
     const meta = this.graph.getMetadata();
-    const nodeCount = this.graph.getAllNodes().length;
-    const edgeCount = this.graph.getAllEdges().length;
+    const hiddenIds = new Set(this.graph.getAllNodes().filter(n => n.hidden).map(n => n.id));
+    const nodeCount = this.graph.getAllNodes().filter(n => !n.hidden).length;
+    const edgeCount = this.graph.getAllEdges()
+      .filter(e => !hiddenIds.has(e.sourceNodeId) && !hiddenIds.has(e.targetNodeId)).length;
 
     this.container.innerHTML = `
       <div class="office-task-pane-header">
@@ -499,7 +524,7 @@ export class Inspector {
 
           <div class="form-group">
             <label class="form-label">${t('inspector.node_view.taskflow_type')}</label>
-            <select id="node-type-select" class="form-select">
+            <select id="node-type-select" class="form-select" ${(node.presetLocked || node.presentation === 'agent') ? 'disabled' : ''}>
               <option value="static" ${node.type === 'static' ? 'selected' : ''}>Static Task (${t('inspector.node_view.label_name').includes('Rótulo') ? 'Deterministico' : 'Deterministic'})</option>
               <option value="mcp" ${node.type === 'mcp' ? 'selected' : ''}>MCP (${t('inspector.node_view.label_name').includes('Rótulo') ? 'Ferramenta externa' : 'External tool'})</option>
               <option value="switch" ${node.type === 'switch' ? 'selected' : ''}>Switch (${t('inspector.node_view.label_name').includes('Rótulo') ? 'Seleção multivia' : 'Multiway selection'})</option>
@@ -525,6 +550,15 @@ export class Inspector {
             </div>
           </div>
 
+          ${node.presentation === 'agent' ? `
+            <div class="properties-note properties-note--info" style="margin-top: 8px;">
+              <strong>${t('inspector.node_view.pipeline_agent_title', 'Agente composto (pipeline)')}</strong>
+              <div>${t('inspector.node_view.pipeline_agent_desc', 'Este vértice representa um pipeline/projeto completo. A interface o mostra como agente; internamente ele executa o pipeline empacotado.')}</div>
+            </div>
+            ${this.renderPipelineAgentSection(node)}
+          ` : ''}
+          ${this.renderLibraryUpdate(node)}
+
           ${(node.type === 'subflow' || node.type === 'module') ? `
             <div class="form-group">
               <button id="btn-dive-subflow" class="btn btn-dive-action">
@@ -536,8 +570,8 @@ export class Inspector {
           ${node.type === 'switch' ? this.renderSwitchSection(node) : ''}
           ${node.type === 'mcp' ? this.renderMcpSection(node) : ''}
           ${node.type === 'output' ? this.renderOutputSection(node) : ''}
-          ${(node.type === 'agent' || node.type === 'call') ? this.renderCallSection(node) : ''}
-          ${node.type === 'call' ? this.renderFlowCallSection(node) : ''}
+          ${(node.type === 'agent' || node.type === 'call') && node.presentation !== 'agent' ? this.renderCallSection(node) : ''}
+          ${node.type === 'call' && node.presentation !== 'agent' ? this.renderFlowCallSection(node) : ''}
           ${node.type === 'interaction' ? this.renderInteractionSection(node) : ''}
 
           <!-- Seção de Parâmetros do Template / Agente -->
@@ -576,8 +610,20 @@ export class Inspector {
             <span>${t('inspector.node_view.agent_settings_title')}</span>
           </div>
 
+          ${node.presetLocked ? `
+            <div class="properties-note properties-note--info" style="margin-bottom: 10px;">
+              <strong>${t('inspector.node_view.preset_agent_title', 'Agente pré-configurado')}</strong>
+              <div>${t('inspector.node_view.preset_agent_desc', 'Esta configuração veio da biblioteca e é somente leitura. Para personalizar, crie um novo vértice agente.')}</div>
+              ${node.presentation !== 'agent' ? `
+                <button id="btn-derive-preset-agent" class="btn btn-secondary" style="margin-top: 8px;">
+                  ${t('inspector.node_view.derive_preset', 'Duplicar e editar')}
+                </button>
+              ` : ''}
+            </div>
+          ` : ''}
+
           <div class="agent-command-grid">
-            <button class="agent-command-card" id="btn-open-node-sandbox">
+            <button class="agent-command-card" id="btn-open-node-sandbox" ${node.presetLocked ? 'disabled' : ''}>
               <span class="cmd-icon">🛡️</span>
               <div class="cmd-details">
                 <span class="cmd-name">${t('inspector.node_view.card_sandbox_title')} <span class="badge-inherited" style="font-size: 9px; padding: 1px 4px; margin-left: 4px;">🛠️ Workspace</span></span>
@@ -585,7 +631,7 @@ export class Inspector {
               </div>
             </button>
 
-            <button class="agent-command-card" id="btn-open-node-model">
+            <button class="agent-command-card" id="btn-open-node-model" ${node.presetLocked ? 'disabled' : ''}>
               <span class="cmd-icon">🧠</span>
               <div class="cmd-details">
                 <span class="cmd-name">${t('inspector.node_view.card_model_title')} <span class="badge-inherited" style="font-size: 9px; padding: 1px 4px; margin-left: 4px;">📦 Projeto</span></span>
@@ -593,7 +639,7 @@ export class Inspector {
               </div>
             </button>
 
-            <button class="agent-command-card" id="btn-open-node-tools">
+            <button class="agent-command-card" id="btn-open-node-tools" ${node.presetLocked ? 'disabled' : ''}>
               <span class="cmd-icon">🔧</span>
               <div class="cmd-details">
                 <span class="cmd-name">${t('inspector.node_view.card_tools_title')} <span class="badge-inherited" style="font-size: 9px; padding: 1px 4px; margin-left: 4px;">🛠️ / 📦</span></span>
@@ -601,7 +647,7 @@ export class Inspector {
               </div>
             </button>
 
-            <button class="agent-command-card" id="btn-open-node-memory">
+            <button class="agent-command-card" id="btn-open-node-memory" ${node.presetLocked ? 'disabled' : ''}>
               <span class="cmd-icon">💾</span>
               <div class="cmd-details">
                 <span class="cmd-name">${t('inspector.node_view.card_memory_title')} <span class="badge-inherited" style="font-size: 9px; padding: 1px 4px; margin-left: 4px;">📦 Projeto</span></span>
@@ -609,7 +655,7 @@ export class Inspector {
               </div>
             </button>
 
-            <button class="agent-command-card" id="btn-open-node-skills">
+            <button class="agent-command-card" id="btn-open-node-skills" ${node.presetLocked ? 'disabled' : ''}>
               <span class="cmd-icon">📜</span>
               <div class="cmd-details">
                 <span class="cmd-name">${t('inspector.node_view.card_skills_title')} <span class="badge-inherited" style="font-size: 9px; padding: 1px 4px; margin-left: 4px;">🛠️ / 📦</span></span>
@@ -676,6 +722,9 @@ export class Inspector {
     });
     this.container.querySelector('#btn-open-node-skills')?.addEventListener('click', () => {
       this.bus.emit('node:open-skills-modal', node.id);
+    });
+    this.container.querySelector('#btn-derive-preset-agent')?.addEventListener('click', () => {
+      this.derivePresetAgent(node);
     });
 
     // Subflow
@@ -803,6 +852,8 @@ export class Inspector {
     if (node.type === 'output') this.bindOutputSection(node);
     if (node.type === 'agent' || node.type === 'call') this.bindCallSection();
     if (node.type === 'call') this.bindFlowCallSection(node);
+    if (node.presentation === 'agent') this.bindPipelineAgentSection(node);
+    this.bindLibraryUpdateSection(node);
     if (node.type === 'interaction') this.bindInteractionSection(node);
 
     // Sincronizar Lambda
@@ -1515,6 +1566,415 @@ export class Inspector {
     `;
   }
 
+  private renderPipelineAgentSection(node: INodeData): string {
+    const settings = node.callSettings ?? defaultCallVertexSettings();
+    const source = settings.source ?? { kind: 'previous', path: '' };
+    const iface = node.pipelineInterface;
+    const inputName = iface?.input.name || t('inspector.calls.pipeline_input', 'Entrada do pipeline');
+    const inputDescription = iface?.input.description || t('inspector.calls.pipeline_input_placeholder', 'Texto enviado ao pipeline quando ele for executado');
+    const outputs = iface?.outputs || [];
+    return `
+      <div class="form-group" style="border-left: 3px solid #6366f1; padding-left: 8px; margin-top: 8px;">
+        <label class="form-label" for="pipeline-agent-input">${this.escapeHtml(inputName)}</label>
+        <textarea id="pipeline-agent-input" class="form-textarea" rows="3"
+          placeholder="${this.escapeHtml(inputDescription)}">${this.escapeHtml(settings.input ?? '')}</textarea>
+        <label class="form-label" for="pipeline-agent-source" style="margin-top: 8px;">${t('inspector.calls.pipeline_source', 'Origem da entrada')}</label>
+        <select id="pipeline-agent-source" class="form-select">
+          <option value="previous" ${source.kind === 'previous' ? 'selected' : ''}>${t('inspector.calls.source_previous', 'Vértice anterior')}</option>
+          <option value="file" ${source.kind === 'file' ? 'selected' : ''}>${t('inspector.calls.source_file', 'Arquivo')}</option>
+          <option value="none" ${source.kind === 'none' ? 'selected' : ''}>${t('inspector.calls.source_none', 'Nenhuma')}</option>
+        </select>
+        ${source.kind === 'file' ? `
+          <input id="pipeline-agent-source-path" class="form-input" style="margin-top: 6px;" value="${this.escapeHtml(source.path ?? '')}"
+            placeholder="${t('inspector.calls.pipeline_source_path', 'Caminho relativo do arquivo de entrada')}" />
+        ` : ''}
+        <div class="office-field-hint">${t('inspector.calls.pipeline_input_hint', 'A entrada é passada ao pipeline empacotado. O resultado é gravado em .arestrix/out e entregue ao próximo vértice.')}</div>
+        ${(iface?.inputs || []).length > 0 ? `
+          <div style="margin-top: 10px;">
+            <strong class="form-label">${t('inspector.calls.pipeline_parameters', 'Parâmetros do pipeline')}</strong>
+            ${(iface?.inputs || []).map((param) => {
+              const type = param.type || 'string';
+              const raw = settings.pipelineInputs?.[param.name] ?? param.defaultValue ?? '';
+              const value = Array.isArray(raw) ? raw.join(', ') : String(raw);
+              if (type === 'boolean') {
+                return `
+                  <div class="pipeline-param-row" style="display:flex; gap:8px; align-items:center; margin-top:6px;">
+                    <label style="flex:1; display:flex; gap:6px; align-items:center;">
+                      <input type="checkbox" data-pipeline-param-checkbox="${this.escapeHtml(param.name)}"
+                        ${raw === true || raw === 'true' ? 'checked' : ''} />
+                      <span>${this.escapeHtml(param.name)}</span>
+                    </label>
+                    <button type="button" class="btn btn-secondary" data-pipeline-param-remove="${this.escapeHtml(param.name)}" title="${t('inspector.calls.remove_parameter', 'Remover parâmetro')}">×</button>
+                  </div>
+                `;
+              }
+              return `
+                <div class="pipeline-param-row" style="display:flex; gap:6px; align-items:center; margin-top:6px;">
+                  <input class="form-input" data-pipeline-param-value="${this.escapeHtml(param.name)}"
+                    data-pipeline-param-type="${type}"
+                    type="${type === 'number' ? 'number' : 'text'}"
+                    value="${this.escapeHtml(value)}"
+                    placeholder="${this.escapeHtml(param.description || param.name)}" style="flex:1;" />
+                  <span class="office-field-hint" style="min-width:52px;">${this.escapeHtml(type)}</span>
+                  <button type="button" class="btn btn-secondary" data-pipeline-param-remove="${this.escapeHtml(param.name)}" title="${t('inspector.calls.remove_parameter', 'Remover parâmetro')}">×</button>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        ` : ''}
+        <div style="display:flex; gap:6px; align-items:center; margin-top:8px;">
+          <input id="new-pipeline-param-name" class="form-input" style="flex:1;"
+            placeholder="${t('inspector.calls.pipeline_parameter_placeholder', 'Nome do novo parâmetro')}" />
+          <select id="new-pipeline-param-type" class="form-select" style="width:110px;">
+            <option value="string">${t('inspector.calls.param_type_string', 'Texto')}</option>
+            <option value="number">${t('inspector.calls.param_type_number', 'Número')}</option>
+            <option value="boolean">${t('inspector.calls.param_type_boolean', 'Booleano')}</option>
+            <option value="list">${t('inspector.calls.param_type_list', 'Lista')}</option>
+          </select>
+          <button type="button" id="btn-add-pipeline-param" class="btn btn-secondary">
+            ${t('inspector.calls.add_parameter', 'Adicionar parâmetro')}
+          </button>
+        </div>
+        ${outputs.length > 0 ? `
+          <div class="office-field-hint" style="margin-top: 8px;">
+            <strong>${t('inspector.calls.pipeline_outputs', 'Saídas do pipeline')}:</strong>
+            ${outputs.map(output => `<div>• ${this.escapeHtml(output.name)}${output.description ? ` — ${this.escapeHtml(output.description)}` : ''}</div>`).join('')}
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  private libraryService(): LibraryService {
+    return LibraryService.getInstance();
+  }
+
+  private renderLibraryUpdate(node: INodeData): string {
+    const source = node.librarySource;
+    if (!source) return '';
+    let asset: ILibraryAsset | undefined;
+    try {
+      asset = this.libraryService().getAsset(source.assetId);
+    } catch {
+      return '';
+    }
+    if (!asset) return '';
+
+    if (asset.audit.hash === source.hash) {
+      return `
+        <div class="office-field-hint" style="margin-top: 8px;">
+          ${t('inspector.library.current', 'Origem: biblioteca · versão {{version}} (atualizada)', { version: source.version })}
+        </div>
+      `;
+    }
+
+    return `
+      <div class="properties-note properties-note--warning" style="margin-top: 8px;">
+        <strong>${t('inspector.library.update_available', 'Atualização disponível')}</strong>
+        <div>${t('inspector.library.update_versions', 'Versão {{from}} → {{to}}', { from: source.version, to: asset.version })}</div>
+        ${this.describeLibraryDelta(node, asset)}
+        ${asset.changelog ? `<div style="margin-top: 4px;">${this.escapeHtml(asset.changelog)}</div>` : ''}
+        <div style="margin-top: 4px;">${t('inspector.library.update_warning', 'A atualização substitui a configuração atual deste vértice pela versão da biblioteca.')}</div>
+        <button id="btn-update-library-asset" class="btn btn-secondary" style="margin-top: 8px;">
+          ${t('inspector.library.update_button', 'Atualizar da biblioteca')}
+        </button>
+      </div>
+    `;
+  }
+
+  private describeLibraryDelta(node: INodeData, asset: ILibraryAsset): string {
+    const template = this.assetTemplate(asset);
+    if (!template) return '';
+    const isPipeline = node.presentation === 'agent' || template.assetKind === 'pipeline';
+    if (isPipeline) {
+      const edge = this.graph.getAllEdges().find(item => item.sourceNodeId === node.id && item.kind === 'call');
+      const internal = edge ? this.graph.getNode(edge.targetNodeId) : undefined;
+      const delta = diffGraphSchemas(internal?.childGraph, template.childGraph);
+      const oldNames = new Set((node.pipelineInterface?.inputs || []).map(input => input.name));
+      const newNames = new Set((template.pipelineInterface?.inputs || []).map(input => input.name));
+      const paramsAdded = [...newNames].filter(name => !oldNames.has(name)).length;
+      const paramsRemoved = [...oldNames].filter(name => !newNames.has(name)).length;
+      const parts: string[] = [];
+      if (delta.nodesAdded || delta.nodesRemoved || delta.nodesChanged) {
+        parts.push(t('inspector.library.diff_nodes', 'Nós: +{{added}} / -{{removed}} / {{changed}} alterados', {
+          added: String(delta.nodesAdded),
+          removed: String(delta.nodesRemoved),
+          changed: String(delta.nodesChanged)
+        }));
+      }
+      if (delta.edgesAdded || delta.edgesRemoved) {
+        parts.push(t('inspector.library.diff_edges', 'Conexões: +{{added}} / -{{removed}}', {
+          added: String(delta.edgesAdded),
+          removed: String(delta.edgesRemoved)
+        }));
+      }
+      if (paramsAdded || paramsRemoved) {
+        parts.push(t('inspector.library.diff_params', 'Parâmetros: +{{added}} / -{{removed}}', {
+          added: String(paramsAdded),
+          removed: String(paramsRemoved)
+        }));
+      }
+      return parts.length > 0
+        ? `<div class="office-field-hint" style="margin-top: 4px;">${this.escapeHtml(parts.join(' · '))}</div>`
+        : '';
+    }
+
+    const fields = diffAgentSettings(node.agentSettings, template.agentSettings);
+    return fields.length > 0
+      ? `<div class="office-field-hint" style="margin-top: 4px;">${this.escapeHtml(t('inspector.library.diff_settings', 'Configuração alterada: {{fields}}', { fields: fields.join(', ') }))}</div>`
+      : '';
+  }
+
+  private bindLibraryUpdateSection(node: INodeData): void {
+    this.container.querySelector('#btn-update-library-asset')?.addEventListener('click', () => {
+      const source = node.librarySource;
+      if (!source) return;
+      const asset = this.libraryService().getAsset(source.assetId);
+      if (!asset) return;
+      const confirmed = typeof window === 'undefined' || typeof window.confirm !== 'function'
+        ? true
+        : window.confirm(t(
+          'inspector.library.confirm_update',
+          'Atualizar este vértice para a versão {{version}} da biblioteca? A configuração local será substituída.',
+          { version: asset.version }
+        ));
+      if (!confirmed) return;
+      this.applyLibraryAssetUpdate(node, asset);
+    });
+  }
+
+  private applyLibraryAssetUpdate(node: INodeData, asset: ILibraryAsset): void {
+    const template = this.assetTemplate(asset);
+    if (!template) return;
+    if (node.presentation === 'agent' || template.assetKind === 'pipeline') {
+      this.applyPipelineAssetUpdate(node, asset, template);
+    } else {
+      this.applyAgentPresetUpdate(node, asset, template);
+    }
+  }
+
+  private assetTemplate(asset: ILibraryAsset): ISerializedTemplatePlugin | undefined {
+    if (asset.payload.kind === 'pipeline') return asset.payload.template;
+    if (asset.payload.kind === 'agent-template') return asset.payload.template;
+    return undefined;
+  }
+
+  private applyPipelineAssetUpdate(
+    node: INodeData,
+    asset: ILibraryAsset,
+    template: ISerializedTemplatePlugin
+  ): void {
+    if (!template.childGraph) return;
+
+    const edge = this.graph.getAllEdges().find(item => item.sourceNodeId === node.id && item.kind === 'call');
+    const internal = edge ? this.graph.getNode(edge.targetNodeId) : undefined;
+    const nextInterface = this.cloneJson(template.pipelineInterface ?? node.pipelineInterface ?? {
+      input: { name: 'Entrada' },
+      outputs: []
+    });
+    const nextSettings = this.cloneJson(node.callSettings ?? defaultCallVertexSettings());
+    nextSettings.pipelineInputs = this.mergePipelineInputs(nextSettings.pipelineInputs, nextInterface.inputs);
+
+    const { ports, removedPortIds } = this.buildUpdatedPipelinePorts(node, nextInterface.outputs ?? []);
+    const librarySource = {
+      libraryId: asset.libraryId,
+      assetId: asset.id,
+      hash: asset.audit.hash,
+      version: asset.version
+    };
+    const commands: Array<UpdateNodeCommand | RemoveEdgeCommand> = [
+      new UpdateNodeCommand(
+        this.graph,
+        node.id,
+        {
+          outputs: node.outputs,
+          pipelineInterface: node.pipelineInterface,
+          callSettings: node.callSettings,
+          templateId: node.templateId,
+          presetId: node.presetId,
+          librarySource: node.librarySource
+        },
+        {
+          outputs: ports,
+          pipelineInterface: nextInterface,
+          callSettings: nextSettings,
+          templateId: template.id,
+          presetId: template.id,
+          librarySource
+        },
+        t('inspector.library.update_command', 'Atualizar vértice da biblioteca')
+      )
+    ];
+
+    if (internal) {
+      commands.push(new UpdateNodeCommand(
+        this.graph,
+        internal.id,
+        {
+          childGraph: internal.childGraph,
+          pipelineInterface: internal.pipelineInterface,
+          label: internal.label,
+          requiredHeaders: internal.requiredHeaders
+        },
+        {
+          childGraph: this.cloneJson(template.childGraph),
+          pipelineInterface: this.cloneJson(nextInterface),
+          label: `${template.name} · pipeline`,
+          requiredHeaders: template.requiredHeaders
+        },
+        t('inspector.library.update_internal_command', 'Atualizar pipeline interno')
+      ));
+    }
+
+    for (const removedPortId of removedPortIds) {
+      for (const edgeToRemove of this.graph.getAllEdges()) {
+        if (edgeToRemove.sourceNodeId === node.id && edgeToRemove.sourcePortId === removedPortId) {
+          commands.push(new RemoveEdgeCommand(this.graph, edgeToRemove.id));
+        }
+      }
+    }
+
+    this.graph.commandManager.execute(new CompoundCommand(
+      t('inspector.library.update_command', 'Atualizar vértice da biblioteca'),
+      commands
+    ));
+    const fresh = this.graph.getNode(node.id);
+    if (fresh) this.renderNode(fresh);
+    this.bus.emit('notification:show', {
+      severity: 'success',
+      title: t('inspector.library.update_available', 'Atualização disponível'),
+      message: t('inspector.library.updated', 'Vértice atualizado para a versão {{version}}.', { version: asset.version })
+    });
+  }
+
+  private applyAgentPresetUpdate(
+    node: INodeData,
+    asset: ILibraryAsset,
+    template: ISerializedTemplatePlugin
+  ): void {
+    const nextSettings = template.agentSettings
+      ? this.cloneJson(template.agentSettings)
+      : node.agentSettings;
+    this.graph.commandManager.execute(new UpdateNodeCommand(
+      this.graph,
+      node.id,
+      {
+        agentSettings: node.agentSettings,
+        requiredHeaders: node.requiredHeaders,
+        presetId: node.presetId,
+        presetLocked: node.presetLocked,
+        librarySource: node.librarySource
+      },
+      {
+        agentSettings: nextSettings,
+        requiredHeaders: template.requiredHeaders ?? node.requiredHeaders,
+        presetId: template.id,
+        presetLocked: template.presetLocked !== false,
+        librarySource: {
+          libraryId: asset.libraryId,
+          assetId: asset.id,
+          hash: asset.audit.hash,
+          version: asset.version
+        }
+      },
+      t('inspector.library.update_command', 'Atualizar vértice da biblioteca')
+    ));
+    const fresh = this.graph.getNode(node.id);
+    if (fresh) this.renderNode(fresh);
+    this.bus.emit('notification:show', {
+      severity: 'success',
+      title: t('inspector.library.update_available', 'Atualização disponível'),
+      message: t('inspector.library.updated', 'Vértice atualizado para a versão {{version}}.', { version: asset.version })
+    });
+  }
+
+  private buildUpdatedPipelinePorts(
+    node: INodeData,
+    outputs: NonNullable<INodeData['pipelineInterface']>['outputs']
+  ): { ports: IPort[]; removedPortIds: string[] } {
+    const ports: IPort[] = [];
+    const usedIds = new Set<string>();
+    const usedDataNames = new Set<string>();
+    const flowOut = node.outputs.find(port => port.type === 'flow');
+    const callOut = node.outputs.find(port => port.type === 'call');
+    if (flowOut) {
+      ports.push(flowOut);
+      usedIds.add(flowOut.id);
+    }
+
+    for (const [index, output] of outputs.entries()) {
+      const existing = node.outputs.find(port =>
+        port.type === 'data'
+        && port.name === output.name
+        && !usedDataNames.has(port.name)
+        && !usedIds.has(port.id)
+      );
+      if (existing) {
+        ports.push(existing);
+        usedDataNames.add(existing.name);
+        usedIds.add(existing.id);
+        continue;
+      }
+
+      let id = `${node.id}_out_data_${index}`;
+      let suffix = 1;
+      while (usedIds.has(id)) {
+        id = `${node.id}_out_data_${index}_${suffix++}`;
+      }
+      ports.push({
+        id,
+        name: output.name,
+        direction: 'output',
+        type: 'data',
+        dataType: 'std::string'
+      });
+      usedIds.add(id);
+      usedDataNames.add(output.name);
+    }
+
+    if (callOut) {
+      ports.push(callOut);
+      usedIds.add(callOut.id);
+    }
+
+    const removedPortIds = node.outputs
+      .filter(port => port.type === 'data' && !usedIds.has(port.id))
+      .map(port => port.id);
+
+    return { ports, removedPortIds };
+  }
+
+  private mergePipelineInputs(
+    current: ICallVertexSettings['pipelineInputs'],
+    parameters: NonNullable<INodeData['pipelineInterface']>['inputs']
+  ): ICallVertexSettings['pipelineInputs'] {
+    const next: Record<string, string | number | boolean | string[]> = {};
+    for (const parameter of parameters ?? []) {
+      const type = parameter.type || 'string';
+      const existing = current?.[parameter.name];
+      if (existing !== undefined && this.pipelineValueMatchesType(existing, type)) {
+        next[parameter.name] = existing;
+      } else {
+        next[parameter.name] = type === 'boolean' ? false : type === 'number' ? 0 : type === 'list' ? [] : '';
+      }
+    }
+    return Object.keys(next).length > 0 ? next : undefined;
+  }
+
+  private pipelineValueMatchesType(
+    value: string | number | boolean | string[],
+    type: 'string' | 'number' | 'boolean' | 'list'
+  ): boolean {
+    if (type === 'number') return typeof value === 'number';
+    if (type === 'boolean') return typeof value === 'boolean';
+    if (type === 'list') return Array.isArray(value);
+    return typeof value === 'string';
+  }
+
+  private cloneJson<T>(value: T): T {
+    return JSON.parse(JSON.stringify(value)) as T;
+  }
+
   private renderFlowCallSection(node: INodeData): string {
     const settings = node.callSettings ?? defaultCallVertexSettings();
     const source = settings.source ?? { kind: 'previous', path: '' };
@@ -1545,6 +2005,110 @@ export class Inspector {
         <input type="text" id="call-source-path" class="form-input code-font" value="${this.escapeHtml(source.path ?? '')}" placeholder="workspace/entrada.txt" />
       </div>
     `;
+  }
+
+  private bindPipelineAgentSection(node: INodeData): void {
+    const input = this.container.querySelector('#pipeline-agent-input') as HTMLTextAreaElement | null;
+    input?.addEventListener('change', () => {
+      this.updateCallVertexSettings(node, settings => { settings.input = input.value; }, 'Alterar entrada do pipeline');
+    });
+
+    const kind = this.container.querySelector('#pipeline-agent-source') as HTMLSelectElement | null;
+    kind?.addEventListener('change', () => {
+      this.updateCallVertexSettings(node, settings => {
+        settings.source = { ...(settings.source ?? {}), kind: kind.value as 'previous' | 'file' | 'none' };
+      }, 'Alterar origem da entrada do pipeline');
+      const fresh = this.graph.getNode(node.id);
+      if (fresh) this.renderNode(fresh);
+    });
+
+    const path = this.container.querySelector('#pipeline-agent-source-path') as HTMLInputElement | null;
+    path?.addEventListener('change', () => {
+      this.updateCallVertexSettings(node, settings => {
+        settings.source = { ...(settings.source ?? { kind: 'previous' }), path: path.value.trim() };
+      }, 'Alterar arquivo de entrada do pipeline');
+    });
+
+    this.container.querySelectorAll<HTMLInputElement>('[data-pipeline-param-value]').forEach(input => {
+      input.addEventListener('change', () => {
+        const name = input.getAttribute('data-pipeline-param-value');
+        const type = input.getAttribute('data-pipeline-param-type') || 'string';
+        if (!name) return;
+        this.updateCallVertexSettings(node, settings => {
+          let value: string | number | boolean | string[] = input.value;
+          if (type === 'number') value = input.value.trim() === '' ? 0 : Number(input.value);
+          else if (type === 'list') {
+            value = input.value.split(',').map(part => part.trim()).filter(Boolean);
+          }
+          settings.pipelineInputs = { ...(settings.pipelineInputs || {}), [name]: value };
+        }, 'Alterar parâmetro do pipeline');
+      });
+    });
+
+    this.container.querySelectorAll<HTMLInputElement>('[data-pipeline-param-checkbox]').forEach(input => {
+      input.addEventListener('change', () => {
+        const name = input.getAttribute('data-pipeline-param-checkbox');
+        if (!name) return;
+        this.updateCallVertexSettings(node, settings => {
+          settings.pipelineInputs = { ...(settings.pipelineInputs || {}), [name]: input.checked };
+        }, 'Alterar parâmetro booleano do pipeline');
+      });
+    });
+
+    this.container.querySelectorAll<HTMLElement>('[data-pipeline-param-remove]').forEach(button => {
+      button.addEventListener('click', () => {
+        const name = button.getAttribute('data-pipeline-param-remove');
+        if (!name) return;
+        this.updatePipelineAgentConfig(node, settings => {
+          if (settings.pipelineInputs) delete settings.pipelineInputs[name];
+        }, iface => {
+          iface.inputs = (iface.inputs || []).filter(input => input.name !== name);
+        }, 'Remover parâmetro do pipeline');
+        const fresh = this.graph.getNode(node.id);
+        if (fresh) this.renderNode(fresh);
+      });
+    });
+
+    this.container.querySelector('#btn-add-pipeline-param')?.addEventListener('click', () => {
+      const field = this.container.querySelector('#new-pipeline-param-name') as HTMLInputElement | null;
+      const typeField = this.container.querySelector('#new-pipeline-param-type') as HTMLSelectElement | null;
+      const name = field?.value.trim();
+      if (!name) return;
+      const type = (typeField?.value || 'string') as 'string' | 'number' | 'boolean' | 'list';
+      this.updatePipelineAgentConfig(node, settings => {
+        const initial = type === 'boolean' ? false : type === 'number' ? 0 : '';
+        settings.pipelineInputs = { ...(settings.pipelineInputs || {}), [name]: initial };
+      }, iface => {
+        iface.inputs = [...(iface.inputs || []), { name, type, description: name }];
+      }, 'Adicionar parâmetro do pipeline');
+      if (field) field.value = '';
+      const fresh = this.graph.getNode(node.id);
+      if (fresh) this.renderNode(fresh);
+    });
+  }
+
+  private updatePipelineAgentConfig(
+    node: INodeData,
+    mutateSettings: (settings: ICallVertexSettings) => void,
+    mutateInterface: (iface: NonNullable<INodeData['pipelineInterface']>) => void,
+    description: string
+  ): void {
+    const oldSettings = JSON.parse(JSON.stringify(node.callSettings ?? defaultCallVertexSettings())) as ICallVertexSettings;
+    const oldInterface = JSON.parse(JSON.stringify(node.pipelineInterface ?? {
+      input: { name: 'Entrada' },
+      outputs: []
+    })) as NonNullable<INodeData['pipelineInterface']>;
+    const newSettings = JSON.parse(JSON.stringify(oldSettings)) as ICallVertexSettings;
+    const newInterface = JSON.parse(JSON.stringify(oldInterface)) as NonNullable<INodeData['pipelineInterface']>;
+    mutateSettings(newSettings);
+    mutateInterface(newInterface);
+    this.graph.commandManager.execute(new UpdateNodeCommand(
+      this.graph,
+      node.id,
+      { callSettings: oldSettings, pipelineInterface: oldInterface },
+      { callSettings: newSettings, pipelineInterface: newInterface },
+      description
+    ));
   }
 
   private bindFlowCallSection(node: INodeData): void {

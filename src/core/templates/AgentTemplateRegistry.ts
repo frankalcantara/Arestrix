@@ -1,11 +1,55 @@
-import { IAgentTemplate, ISerializedTemplatePlugin, ITemplateParameterDef } from './AgentTemplateTypes.ts';
+import { IAgentTemplate, ISerializedTemplatePlugin, ITemplateParameterDef, AgentTemplateCategory, IPipelineInterface } from './AgentTemplateTypes.ts';
 import { BUILTIN_TEMPLATES } from './BuiltinTemplates.ts';
-import { INodeData, IPort } from '../types.ts';
+import { INodeData, INodeAgentSettings, IPort, IGraphSchema } from '../types.ts';
+import type { Graph } from '../Graph.ts';
 
 export type SaveNodeAsTemplateResult =
   | { status: 'created'; template: IAgentTemplate }
   | { status: 'duplicate'; existing: IAgentTemplate }
   | { status: 'unsupported'; reason: string };
+
+function deepClone<T>(value: T): T {
+  return value === undefined ? value : JSON.parse(JSON.stringify(value)) as T;
+}
+
+function stableValue(value: any): any {
+  if (Array.isArray(value)) return value.map(stableValue);
+  if (value && typeof value === 'object') {
+    const out: Record<string, any> = {};
+    Object.keys(value).sort().forEach(key => { out[key] = stableValue(value[key]); });
+    return out;
+  }
+  return value;
+}
+
+function stableJson(value: any): string {
+  return JSON.stringify(stableValue(value ?? null));
+}
+
+function defaultAgentSettings(): INodeAgentSettings {
+  return {
+    inheritSandbox: true,
+    inheritModel: true,
+    inheritCodeMode: true,
+    inheritMemory: true
+  };
+}
+
+function buildPipelineInterface(schema: IGraphSchema): IPipelineInterface {
+  const outputs = schema.nodes
+    .filter(node => node.type === 'output')
+    .map(node => ({
+      name: node.label || node.id,
+      description: node.outputSettings?.artifactType
+        ? `Saída (${node.outputSettings.artifactType})`
+        : 'Saída do pipeline',
+      sourcePath: node.outputSettings?.sourcePath
+    }));
+  return {
+    input: { name: 'Entrada', description: 'Texto ou JSON enviado ao pipeline' },
+    outputs: outputs.length > 0 ? outputs : [{ name: 'Resultado', description: 'Resultado do pipeline' }]
+  };
+}
 
 function portSignature(ports: Array<{ name: string; type: string }>): string {
   // Compara nome, tipo e ordem; instantiateNode não preserva dataType nas saídas
@@ -153,6 +197,15 @@ export class AgentTemplateRegistry {
       requiredHeaders: tpl.requiredHeaders
     };
 
+    if (tpl.taskType === 'agent') {
+      nodeData.agentSettings = deepClone(tpl.agentSettings) ?? defaultAgentSettings();
+      nodeData.presetId = tpl.id;
+      nodeData.presetLocked = tpl.presetLocked !== false;
+    }
+    if (tpl.childGraph) nodeData.childGraph = deepClone(tpl.childGraph);
+    if (tpl.pipelineInterface) nodeData.pipelineInterface = deepClone(tpl.pipelineInterface);
+    if (tpl.presentation === 'agent') nodeData.presentation = 'agent';
+
     if (tpl.createChildGraph) {
       nodeData.childGraph = tpl.createChildGraph(label, parameters);
     }
@@ -172,6 +225,8 @@ export class AgentTemplateRegistry {
       if (tpl.taskType !== node.type) continue;
       if (portSignature(tpl.inputs) !== inSig || portSignature(tpl.outputs) !== outSig) continue;
       if (paramSignature(tpl.parameters) !== pSig) continue;
+      if (tpl.taskType === 'agent' &&
+          stableJson(tpl.agentSettings ?? null) !== stableJson(node.agentSettings ?? null)) continue;
       try {
         if (tpl.generateLambdaBody({ ...node.parameters }, node.label) === (node.customLambdaBody ?? '')) {
           return tpl;
@@ -196,6 +251,7 @@ export class AgentTemplateRegistry {
 
     const lambda = node.customLambdaBody ?? '';
     const bodyTemplate = node.label ? lambda.split(node.label).join('${label}') : lambda;
+    const isAgent = node.type === 'agent';
 
     const parameters: Record<string, ITemplateParameterDef> = {};
     Object.entries(node.parameters).forEach(([k, v]) => {
@@ -215,19 +271,24 @@ export class AgentTemplateRegistry {
     const template: IAgentTemplate = {
       id,
       name: node.label,
-      category: 'Plugins Customizados',
-      icon: '🧩',
+      category: isAgent ? 'Agentes' : 'Plugins Customizados',
+      icon: isAgent ? '🤖' : '🧩',
       taskType: node.type,
-      description: `Template salvo a partir do vértice "${node.label}"`,
-      inputs: node.inputs.map(p => ({ name: p.name, type: p.type as 'flow' | 'data', dataType: p.dataType })),
+      description: isAgent
+        ? `Agente salvo a partir do vértice "${node.label}"`
+        : `Template salvo a partir do vértice "${node.label}"`,
+      inputs: node.inputs.map(p => ({ name: p.name, type: p.type as 'flow' | 'data' | 'call', dataType: p.dataType })),
       outputs: node.outputs.map(p => ({
         name: p.name,
-        type: p.type as 'flow' | 'data',
+        type: p.type as 'flow' | 'data' | 'call',
         dataType: p.dataType,
         conditionBranchIndex: p.conditionBranchIndex
       })),
       parameters,
       requiredHeaders: node.requiredHeaders,
+      agentSettings: isAgent ? (deepClone(node.agentSettings) ?? defaultAgentSettings()) : undefined,
+      assetKind: isAgent ? 'agent' : 'vertex',
+      presetLocked: isAgent ? true : undefined,
       isCustomPlugin: true,
       author: 'Usuário Arestrix',
       version: '1.0.0',
@@ -235,6 +296,57 @@ export class AgentTemplateRegistry {
     };
     this.registerTemplate(template);
     return { status: 'created', template };
+  }
+
+  /**
+   * Empacota o grafo inteiro como um ativo de pipeline. Na interface ele é
+   * apresentado como um único vértice agente; internamente continua sendo um
+   * subflow composto.
+   */
+  public saveGraphAsPipelineTemplate(graph: Graph, name?: string): IAgentTemplate {
+    return this.importGraphAsPipelineTemplate(graph.toJSON(), name);
+  }
+
+  /**
+   * Importa um `pipelines/*.json` de outro projeto como ativo de pipeline.
+   * O grafo é validado estruturalmente e guardado como snapshot imutável.
+   */
+  public importGraphAsPipelineTemplate(schema: IGraphSchema, name?: string): IAgentTemplate {
+    if (!schema || typeof schema !== 'object' ||
+        !Array.isArray(schema.nodes) || !Array.isArray(schema.edges)) {
+      throw new Error('Pipeline inválido: o JSON precisa conter arrays nodes e edges.');
+    }
+    if (schema.nodes.length === 0) {
+      throw new Error('Pipeline vazio: não há vértices para importar.');
+    }
+    const metadata = schema.metadata;
+    let id: string;
+    do {
+      id = `pipeline_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+    } while (this.templates.has(id));
+
+    const template: IAgentTemplate = {
+      id,
+      name: name?.trim() || metadata?.graphName || 'Pipeline',
+      category: 'Agentes',
+      icon: '🧠',
+      taskType: 'subflow',
+      description: metadata?.description || 'Pipeline completo empacotado como agente visual.',
+      inputs: [{ name: 'in', type: 'flow' }],
+      outputs: [{ name: 'out', type: 'flow' }],
+      parameters: {},
+      childGraph: deepClone(schema),
+      pipelineInterface: buildPipelineInterface(schema),
+      assetKind: 'pipeline',
+      presentation: 'agent',
+      presetLocked: true,
+      isCustomPlugin: true,
+      author: 'Usuário Arestrix',
+      version: '1.0.0',
+      generateLambdaBody: () => ''
+    };
+    this.registerTemplate(template);
+    return template;
   }
 
   /**
@@ -288,8 +400,9 @@ export class AgentTemplateRegistry {
           const tpl: IAgentTemplate = {
             id: item.id,
             name: item.name,
-            category: (item.category as any) || 'Plugins Customizados',
-            icon: item.icon || '🧩',
+            category: (item.category as AgentTemplateCategory) ||
+              (item.taskType === 'agent' ? 'Agentes' : 'Plugins Customizados'),
+            icon: item.icon || (item.taskType === 'agent' ? '🤖' : '🧩'),
             taskType: item.taskType,
             description: item.description || 'Plugin importado dinamicamente',
             inputs: item.inputs || [{ name: 'in', type: 'flow' }],
@@ -299,10 +412,20 @@ export class AgentTemplateRegistry {
             ] : [{ name: 'out', type: 'flow' }]),
             parameters: item.parameters || {},
             requiredHeaders: item.requiredHeaders || ['<syncstream>'],
+            agentSettings: item.agentSettings
+              ? deepClone(item.agentSettings)
+              : (item.taskType === 'agent' ? defaultAgentSettings() : undefined),
+            assetKind: item.assetKind,
+            childGraph: item.childGraph ? deepClone(item.childGraph) : undefined,
+            pipelineInterface: item.pipelineInterface ? deepClone(item.pipelineInterface) : undefined,
+            presentation: item.presentation,
+            presetLocked: item.taskType === 'agent' || item.assetKind === 'pipeline'
+              ? (item.presetLocked !== false) : undefined,
             isCustomPlugin: true,
             author: item.author || 'Usuário Arestrix',
             version: item.version || '1.0.0',
             generateLambdaBody: (params, label) => {
+              if ((item.taskType === 'agent' || item.assetKind === 'pipeline') && !item.lambdaBodyTemplate) return '';
               let body = item.lambdaBodyTemplate || '// Plugin de Tarefa Customizado\nstd::cout << "[Plugin] ' + label + '\\n";';
               // Substitui placeholders ${params.xxx} ou ${label}
               body = body.replace(/\${label}/g, label);
@@ -347,6 +470,12 @@ export class AgentTemplateRegistry {
       parameters: tpl.parameters,
       requiredHeaders: tpl.requiredHeaders,
       lambdaBodyTemplate: sampleLambda,
+      agentSettings: tpl.agentSettings ? deepClone(tpl.agentSettings) : undefined,
+      assetKind: tpl.assetKind,
+      childGraph: tpl.childGraph ? deepClone(tpl.childGraph) : undefined,
+      pipelineInterface: tpl.pipelineInterface ? deepClone(tpl.pipelineInterface) : undefined,
+      presentation: tpl.presentation,
+      presetLocked: tpl.presetLocked,
       author: tpl.author,
       version: tpl.version
     };
