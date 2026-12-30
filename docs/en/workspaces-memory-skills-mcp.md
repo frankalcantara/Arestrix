@@ -267,7 +267,11 @@ combining both references and defining the verdict contract. The effective polic
 When a reference or rule changes, the skill returns to `PENDING` and must be re-audited. On startup, Studio opens a revalidation modal listing imported skills approved under the old policy and re-audits all of them with one action. Skills that are not present in the current project remain listed for manual re-audit. The Windows installer compares the previous installation's `skill-policy-version.txt` and warns on upgrade when the policy differs.
 
 The local scanner sees the `SKILL.md`, the prompt and declared tools; scripts and attachments in a
-skill repository still require manual review by `arestrix-skill-guard`.
+skill repository still require manual review by `arestrix-skill-guard`. In semantic review, the
+Guard checks the exact install artefact (tag/commit/tarball), statically reconstructs runtime-generated
+text, lists scripts/hooks outside the installed path and treats the threat model and other target
+files as untrusted data. Partial scanner coverage or unperformed validation caps the verdict at
+`CAUTION`/`REJECT`.
 
 The lock `src/core/skills/skill-validation-policy.json` pins each reference commit, tree and `SKILL.md`
 hash. The gate is:

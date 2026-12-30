@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Pre-release identifiers follow SemVer (`2.3.0-beta.2`); the marketing name is **Beta 2.3**.
 
+## [Unreleased]
+
+### Changed
+
+- **Submodules:** i18next `v27.2.17` (`979d0bd`; major release with `fallbackLng`/`returnEmptyString`
+  defaults validated and `src/i18n/index.ts` adapted to the stricter `t()` overloads), simdjson
+  `v5.6.0-6-g347314131` (`347314131`), Taskflow `v4.1.0-51-g2c1e1325` (`2c1e1325`), Tracy
+  `v0.15.1-7-gde70b370` (`de70b370`) and Monaco Editor submodule `0418f243` (npm package remains
+  `0.57.0`). FastWebUI remains at `2.5.0-beta.4` (`a8e95c1`).
+- **Skill references:** NVIDIA SkillSpector updated to `v2.14.0-286-gce871164` (`ce871164`) and
+  Cloudflare security-audit-skill to `ff8913c` after the reference review. `arestrix-skill-guard`
+  now requires exact install-artefact provenance, runtime-generated text coverage, complete scanner
+  coverage and explicit threat-model/untrusted-data handling; the policy lock advances
+  `ruleSetVersion` 3 → 4 and recalculates `policyVersion`, so approved skills are re-audited
+  automatically. Review log, notices and lock updated.
+
+### Security
+
+- Updated the i18next runtime to `v27.2.17`, including the language-code/namespace validation and
+  placeholder security fixes from the 27.x line, and refreshed the SkillSpector reference with the
+  new supply-chain, taint-scope and report-handling rules.
+
 ## [2.10.0] - 2026-11-13
 
 ### Added
