@@ -189,6 +189,7 @@ python scripts/e2e_examples.py
 | [Examples](examples/README.md) | Fourteen runnable projects, from a two-agent pipeline to callable subflows, flow Call vertices, asynchronous and parallel calls, generated forms, project memory, web research and reversible context compression. |
 | [Test audit log](docs/quality/test-audit-log.md) | Chronological test rounds and integrity audits. |
 | [Release gate](docs/en/release.md) | Reproducible validation, SHA-256 manifest and SBOM before distribution. |
+| [Enterprise deployment](DEPLOYMENT.md) | CMake signing hooks, `VERSIONINFO`/`asInvoker` manifests, reproducible builds, CPack WiX MSI, firewall matrix and AppLocker/WDAC paths. |
 | [Release 2.8 test plan](docs/quality/release-test-plan.md) | Current release matrix, evidence and remaining acceptance tests (in Portuguese). |
 | [Changelog](CHANGELOG.md) | Release history, changes and known limitations. |
 

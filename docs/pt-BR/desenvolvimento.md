@@ -60,6 +60,8 @@ O script `CppCore/dev.py` automatiza o ciclo completo de build local (TypeScript
 | `python CppCore/dev.py --clang-tidy` | Executa análise estática integrada via **Clang-Tidy** usando as regras corporativas de `.clang-tidy` (C++ Core Guidelines e CERT C++). |
 | `python CppCore/dev.py --cppcheck` | Executa análise estática de bugs comportamentais via **Cppcheck**. |
 | `python CppCore/dev.py --no-hardening` | Desativa as flags estritas de mitigação de memória (útil para profiling específico). |
+| `python CppCore/dev.py --sign` | Ativa a assinatura Authenticode opcional no `POST_BUILD` do Windows (`-DARESTRIX_SIGN_BINARIES=ON`, via variáveis `ARESTRIX_SIGN_*`). |
+| `python CppCore/dev.py --no-reproducible` | Desativa as flags de build reproduzível (`/Brepro`, `-ffile-prefix-map`) ativadas por padrão. |
 
 ### Camadas de Proteção Ativas no CMake
 
@@ -71,6 +73,8 @@ A biblioteca de interface `arestrix_security_flags` em [`CMakeLists.txt`](../../
   - **Security Development Lifecycle (`/sdl`):** Ativa verificações adicionais de runtime da Microsoft para funções com risco de segurança.
   - **Randomização de Endereçamento (`/DYNAMICBASE` e `/HIGHENTROPYVA`):** Habilita ASLR de 64 bits com espaço de busca expandido.
   - **Data Execution Prevention (`/NXCOMPAT`):** Bloqueia execução de código arbitrário em regiões de memória marcadas como dados (pilha/heap).
+  - **Build Reprodutível (`ARESTRIX_REPRODUCIBLE_BUILD=ON`):** Aplica `/Brepro`, `/PDBALTPATH:%_PDB%` e (no VS 2022+) `/experimental:deterministic /pathmap:...` para remover caminhos locais e timestamps variáveis.
+  - **Metadados e Manifesto Windows:** Embute `VERSIONINFO` (`CppCore/resources/version.rc.in`) e manifesto explícito `asInvoker` (`CppCore/resources/app.manifest`) em todos os executáveis Windows e nos runners gerados.
   - **Rigor de Código e Isolamento de Terceiros:** Compilação em nível `/W4` para o código do Arestrix, isolando bibliotecas em C (`sqlite3.c`, `simdjson.cpp`, `webui.c`) com `/w` para evitar falso-positivos.
 - **No Linux (GCC/Clang):**
   - **Canários Reforçados:** `-fstack-protector-strong`.
@@ -78,6 +82,9 @@ A biblioteca de interface `arestrix_security_flags` em [`CMakeLists.txt`](../../
   - **Full RELRO:** `-Wl,-z,relro,-z,now` (marca tabelas de resolução de símbolos como somente leitura).
   - **Pilha Não-Executável:** `-Wl,-z,noexecstack`.
   - **Format Security:** `-Wformat=2 -Wformat-security`.
+  - **Build Reprodutível (`ARESTRIX_REPRODUCIBLE_BUILD=ON`):** Remove caminhos locais de origem/build com `-ffile-prefix-map`.
+
+Para ganchos opcionais de assinatura Authenticode (`-DARESTRIX_SIGN_BINARIES=ON`) e geração de MSI com CPack WiX (`cpack -G WIX`), consulte o [Guia de Implantação Corporativa](../../DEPLOYMENT.pt-BR.md).
 
 ## Testes e gate de verificação
 

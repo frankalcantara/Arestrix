@@ -31,10 +31,12 @@ See [SECURITY.md](../../SECURITY.md) for reporting vulnerabilities.
 
 ## 4. Enterprise deployment
 
-- The packaging flow supports MSI and MSIX artifacts for managed Windows deployment.
+- Both Arestrix executables and generated Windows pipeline runners embed `VERSIONINFO` metadata and an explicit `asInvoker` execution manifest (preventing unexpected UAC elevation heuristics), and compile with reproducible build flags (`/Brepro` on MSVC, `-ffile-prefix-map` on GCC/Clang) by default.
+- Opt-in Authenticode code-signing hooks are available directly in CMake (`-DARESTRIX_SIGN_BINARIES=ON`), `scripts/sign-windows.ps1`, and the generated runner packaging scripts.
+- CMake/CPack supports `cpack -G WIX` for generating a corporate `.msi` of Arestrix itself, while runner export supports MSI and MSIX artifacts for managed Windows deployment.
 - Silent installation can be evaluated with `msiexec /i arestrix-runner.msi /qn`.
-- Intune and SCCM compatibility depends on your organization's signing, allow-listing and update
-  policies; validate the generated package in a pilot ring before broad rollout.
+- Intune and SCCM compatibility depends on your organization's signing, allow-listing and update policies; validate the generated package in a pilot ring before broad rollout.
+- See the [Enterprise Deployment Guide](../../DEPLOYMENT.md) ([Português](../../DEPLOYMENT.pt-BR.md)) for the complete network port matrix, AppLocker/WDAC disk paths, and signing/deployment commands.
 
 ## 5. Dependency and supply-chain hygiene
 

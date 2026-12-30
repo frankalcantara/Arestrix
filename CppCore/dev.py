@@ -131,7 +131,8 @@ def find_vcvars():
 def build_backend(run_tests: bool, hardening: bool = True, asan: bool = False, ubsan: bool = False, tsan: bool = False,
                   clang_tidy: bool = False, cppcheck: bool = False, warnings_as_errors: bool = False,
                   onnx: bool = False, onnx_dml: bool = False, onnx_root: str | None = None,
-                  tracy: bool = False, build_dir: str | None = None):
+                  tracy: bool = False, sign: bool = False, reproducible: bool = True,
+                  build_dir: str | None = None):
     """Configura via CMake e compila os alvos nativos C++20 com as opcoes de seguranca solicitadas.
     
     Parametros:
@@ -146,6 +147,8 @@ def build_backend(run_tests: bool, hardening: bool = True, asan: bool = False, u
         cppcheck (bool): Se True, integra a analise estatica comportamental do Cppcheck ao build.
         warnings_as_errors (bool): Se True, trata avisos do compilador como erros fatais (-Werror / /WX).
         tracy (bool): Se True, instrumenta o build com o cliente Tracy (somente desenvolvimento).
+        sign (bool): Se True, habilita -DARESTRIX_SIGN_BINARIES=ON (opt-in corporativo Windows).
+        reproducible (bool): Se True, habilita flags de build reproduzivel (/Brepro, -ffile-prefix-map).
         build_dir (str | None): Diretorio de build customizado (relativo a ROOT ou absoluto).
     """
     if asan and tsan:
@@ -159,6 +162,8 @@ def build_backend(run_tests: bool, hardening: bool = True, asan: bool = False, u
         "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
         f"-DARESTRIX_ENABLE_HARDENING={'ON' if hardening else 'OFF'}",
+        f"-DARESTRIX_REPRODUCIBLE_BUILD={'ON' if reproducible else 'OFF'}",
+        f"-DARESTRIX_SIGN_BINARIES={'ON' if sign else 'OFF'}",
         f"-DARESTRIX_ENABLE_ASAN={'ON' if asan else 'OFF'}",
         f"-DARESTRIX_ENABLE_UBSAN={'ON' if ubsan else 'OFF'}",
         f"-DARESTRIX_ENABLE_TSAN={'ON' if tsan else 'OFF'}",
@@ -342,6 +347,8 @@ Exemplos:
     ap.add_argument("--onnx", action="store_true", help="Compila a compressao de prosa com ONNX Runtime (ONNXRUNTIME_ROOT)")
     ap.add_argument("--onnx-dml", action="store_true", help="Compila com ONNX + DirectML (GPU; exige o pacote DirectML)")
     ap.add_argument("--onnx-root", default=None, help="Raiz do ONNX Runtime normalizada (padrao: ONNXRUNTIME_ROOT)")
+    ap.add_argument("--sign", action="store_true", help="Ativa assinatura Authenticode no POST_BUILD (Windows; usa variaveis ARESTRIX_SIGN_*)")
+    ap.add_argument("--no-reproducible", dest="reproducible", action="store_false", default=True, help="Desativa flags de build reproduzivel (/Brepro, -ffile-prefix-map)")
     args = ap.parse_args()
 
     if args.sanitizers:
@@ -385,6 +392,8 @@ Exemplos:
             onnx_dml=args.onnx_dml,
             onnx_root=args.onnx_root,
             tracy=args.tracy,
+            sign=args.sign,
+            reproducible=args.reproducible,
             build_dir=args.build_dir
         )
 

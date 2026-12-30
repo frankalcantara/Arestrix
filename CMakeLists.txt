@@ -9,10 +9,33 @@ project(Arestrix VERSION ${ARESTRIX_VERSION_NUMERIC} LANGUAGES C CXX)
 message(STATUS "Arestrix ${ARESTRIX_VERSION}")
 
 # ---------------------------------------------------------------------------
-# Metadados de versao dos executaveis Windows (ProductName/ProductVersion/
-# FileVersion). O empacotamento Windows exige esses atributos nos binarios
-# O Inno Setup tambem usa o mesmo esquema.
+# Metadados de versao, manifesto de execucao (asInvoker) e ganchos opcionais
+# de assinatura Authenticode (Windows).
 # ---------------------------------------------------------------------------
+set(ARESTRIX_COMPANY_NAME "Arestrix" CACHE STRING
+  "CompanyName gravado no VERSIONINFO e nos metadados CPack")
+set(ARESTRIX_PRODUCT_NAME "Arestrix" CACHE STRING
+  "ProductName gravado no VERSIONINFO")
+set(ARESTRIX_LEGAL_COPYRIGHT "Copyright (c) 2026 Frank de Alcantara" CACHE STRING
+  "LegalCopyright gravado no VERSIONINFO")
+
+option(ARESTRIX_SIGN_BINARIES
+  "Assina executaveis Windows com signtool.exe no POST_BUILD (opt-in corporativo)" OFF)
+set(ARESTRIX_SIGN_THUMBPRINT "" CACHE STRING
+  "Thumbprint SHA-1 do certificado corporativo (ou variavel ARESTRIX_SIGN_THUMBPRINT)")
+set(ARESTRIX_SIGN_PFX "" CACHE FILEPATH
+  "Caminho para certificado .pfx corporativo (senha lida somente de ARESTRIX_SIGN_PFX_PASSWORD)")
+set(ARESTRIX_SIGN_TIMESTAMP_URL "http://timestamp.digicert.com" CACHE STRING
+  "URL RFC 3161 de carimbo de tempo (vazio ou NONE desativa para redes isoladas)")
+set(ARESTRIX_SIGN_CERT_STORE "My" CACHE STRING
+  "Repositorio de certificados Windows (/s) usado com ARESTRIX_SIGN_THUMBPRINT")
+option(ARESTRIX_SIGN_MACHINE_STORE
+  "Usa o repositorio da maquina (/sm) ao assinar por thumbprint" OFF)
+option(ARESTRIX_SIGN_VERIFY
+  "Executa signtool verify /pa apos assinar cada executavel" ON)
+set(ARESTRIX_SIGNTOOL_EXECUTABLE "" CACHE FILEPATH
+  "Caminho explicito para signtool.exe (auto-detectado se vazio)")
+
 if(WIN32)
   set(ARESTRIX_VERSION_RC_COMMA
     "${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0")
@@ -27,6 +50,34 @@ if(WIN32)
       @ONLY
     )
     target_sources(${target} PRIVATE "${version_rc}")
+    # Manifesto explicito (asInvoker + Windows 10/11 + longPathAware) evita falsos
+    # prompts de UAC por heuristica de instalador em estacoes sem privilegio admin.
+    if(MSVC)
+      target_sources(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/CppCore/resources/app.manifest")
+    else()
+      set(manifest_rc "${CMAKE_CURRENT_BINARY_DIR}/generated/${target}-manifest.rc")
+      file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/CppCore/resources/app.manifest" _manifest_path)
+      file(WRITE "${manifest_rc}" "1 24 \"${_manifest_path}\"\n")
+      target_sources(${target} PRIVATE "${manifest_rc}")
+    endif()
+  endfunction()
+
+  function(arestrix_add_signing_hook target)
+    if(ARESTRIX_SIGN_BINARIES)
+      add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND}
+          "-DTARGET_FILE=$<TARGET_FILE:${target}>"
+          "-DSIGNTOOL=${ARESTRIX_SIGNTOOL_EXECUTABLE}"
+          "-DTHUMBPRINT=${ARESTRIX_SIGN_THUMBPRINT}"
+          "-DPFX_PATH=${ARESTRIX_SIGN_PFX}"
+          "-DTIMESTAMP_URL=${ARESTRIX_SIGN_TIMESTAMP_URL}"
+          "-DCERT_STORE=${ARESTRIX_SIGN_CERT_STORE}"
+          "-DMACHINE_STORE=${ARESTRIX_SIGN_MACHINE_STORE}"
+          "-DVERIFY=${ARESTRIX_SIGN_VERIFY}"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/sign_binary.cmake"
+        COMMENT "[Sign] Assinando $<TARGET_FILE_NAME:${target}> com Authenticode"
+        VERBATIM)
+    endif()
   endfunction()
 endif()
 
@@ -64,6 +115,7 @@ option(ARESTRIX_WITH_ONNX "Compressao de prosa via ONNX Runtime (exige ONNXRUNTI
 # Seguranca Corporativa, Hardening e Analise Estatica / Dinamica em C++20
 # ---------------------------------------------------------------------------
 option(ARESTRIX_ENABLE_HARDENING "Ativa flags de seguranca de memoria e mitigacao de exploracao" ON)
+option(ARESTRIX_REPRODUCIBLE_BUILD "Ativa flags de build reproduzivel (/Brepro no MSVC, -ffile-prefix-map no GCC/Clang)" ON)
 option(ARESTRIX_ENABLE_ASAN "Ativa AddressSanitizer (deteccao de use-after-free e buffer overflows)" OFF)
 option(ARESTRIX_ENABLE_UBSAN "Ativa UndefinedBehaviorSanitizer (deteccao de comportamento indefinido)" OFF)
 option(ARESTRIX_ENABLE_TSAN "Ativa ThreadSanitizer (deteccao de data races em multithreading)" OFF)
@@ -136,12 +188,30 @@ if(MSVC)
     target_compile_options(arestrix_security_flags INTERFACE /fsanitize=address /Zi)
   endif()
 
+  if(ARESTRIX_REPRODUCIBLE_BUILD)
+    target_compile_options(arestrix_security_flags INTERFACE
+      $<$<COMPILE_LANGUAGE:CXX>:/Brepro>)
+    if(MSVC_VERSION GREATER_EQUAL 1930)
+      target_compile_options(arestrix_security_flags INTERFACE
+        $<$<COMPILE_LANGUAGE:CXX>:/experimental:deterministic>
+        $<$<COMPILE_LANGUAGE:CXX>:/pathmap:${CMAKE_SOURCE_DIR}=.>
+        $<$<COMPILE_LANGUAGE:CXX>:/pathmap:${CMAKE_BINARY_DIR}=build>)
+    endif()
+    target_link_options(arestrix_security_flags INTERFACE /Brepro /PDBALTPATH:%_PDB%)
+  endif()
+
   target_compile_definitions(arestrix_security_flags INTERFACE _CRT_SECURE_NO_WARNINGS)
 
 else()
   # GCC / Clang
   target_compile_options(arestrix_security_flags INTERFACE
     $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra -Wpedantic -Wno-unused-parameter>)
+
+  if(ARESTRIX_REPRODUCIBLE_BUILD)
+    target_compile_options(arestrix_security_flags INTERFACE
+      $<$<COMPILE_LANGUAGE:C,CXX>:-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.>
+      $<$<COMPILE_LANGUAGE:C,CXX>:-ffile-prefix-map=${CMAKE_BINARY_DIR}=build>)
+  endif()
 
   if(ARESTRIX_ENABLE_HARDENING)
     target_compile_options(arestrix_security_flags INTERFACE
@@ -287,6 +357,9 @@ add_library(arestrix_core STATIC
   ${SRC}/assistant/GraphDocument.cpp
   ${SRC}/assistant/AssistantTools.cpp
   ${SRC}/assistant/AssistantSession.cpp
+  ${SRC}/core/Graph.cpp
+  ${SRC}/compiler/TaskflowGenerator.cpp
+  ${SRC}/build/BuildService.cpp
   ${SRC}/libraries/LibraryCatalog.cpp
   ${SRC}/libraries/LibraryMcpServer.cpp
   ${SRC}/rt/Decision.cpp
@@ -440,6 +513,7 @@ target_link_libraries(arestrix-cli PRIVATE arestrix_core arestrix_security_flags
 target_compile_definitions(arestrix-cli PRIVATE ARESTRIX_CLI_VERSION="${ARESTRIX_VERSION}")
 if(WIN32)
   arestrix_add_version_info(arestrix-cli "Arestrix CLI" "arestrix-cli.exe" "arestrix-cli")
+  arestrix_add_signing_hook(arestrix-cli)
 endif()
 add_custom_command(TARGET arestrix-cli POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:arestrix-cli>" "${CMAKE_SOURCE_DIR}/"
@@ -456,6 +530,7 @@ target_include_directories(arestrix-gateway SYSTEM PRIVATE
 target_compile_definitions(arestrix-gateway PRIVATE ARESTRIX_GATEWAY_VERSION="${ARESTRIX_VERSION}")
 if(WIN32)
   arestrix_add_version_info(arestrix-gateway "Arestrix AI Gateway" "arestrix-gateway.exe" "arestrix-gateway")
+  arestrix_add_signing_hook(arestrix-gateway)
 endif()
 target_link_libraries(arestrix-gateway PRIVATE arestrix_gateway_core arestrix_core arestrix_security_flags)
 add_custom_command(TARGET arestrix-gateway POST_BUILD
@@ -473,6 +548,7 @@ target_include_directories(arestrix-memory SYSTEM PRIVATE
 target_compile_definitions(arestrix-memory PRIVATE ARESTRIX_MEMORY_VERSION="${ARESTRIX_VERSION}")
 if(WIN32)
   arestrix_add_version_info(arestrix-memory "Arestrix Memory Service" "arestrix-memory.exe" "arestrix-memory")
+  arestrix_add_signing_hook(arestrix-memory)
 endif()
 target_link_libraries(arestrix-memory PRIVATE arestrix_core arestrix_security_flags)
 add_custom_command(TARGET arestrix-memory POST_BUILD
@@ -490,6 +566,7 @@ target_compile_definitions(arestrix-mcp-biblioteca PRIVATE
   ARESTRIX_LIBRARY_MCP_VERSION="${ARESTRIX_VERSION}")
 if(WIN32)
   arestrix_add_version_info(arestrix-mcp-biblioteca "Arestrix Library MCP" "arestrix-mcp-biblioteca.exe" "arestrix-mcp-biblioteca")
+  arestrix_add_signing_hook(arestrix-mcp-biblioteca)
 endif()
 add_custom_command(TARGET arestrix-mcp-biblioteca POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:arestrix-mcp-biblioteca>" "${CMAKE_SOURCE_DIR}/"
@@ -512,6 +589,9 @@ if(ARESTRIX_BUILD_STUDIO)
   target_include_directories(webui PUBLIC ${WEBUI_DIR}/include)
   target_include_directories(webui PRIVATE ${WEBUI_DIR}/src ${WEBUI_DIR}/src/civetweb)
   target_compile_definitions(webui PRIVATE NDEBUG NO_CACHING NO_CGI USE_WEBSOCKET NO_SSL)
+  if(ARESTRIX_REPRODUCIBLE_BUILD)
+    target_compile_definitions(webui PRIVATE BUILD_DATE="reproducible")
+  endif()
   if(WIN32)
     target_link_libraries(webui PUBLIC user32 advapi32 shell32 ole32 ws2_32)
     if(NOT MSVC)
@@ -541,6 +621,7 @@ if(ARESTRIX_BUILD_STUDIO)
   endif()
   if(WIN32)
     arestrix_add_version_info(arestrix "Arestrix Studio" "arestrix.exe" "arestrix")
+    arestrix_add_signing_hook(arestrix)
   endif()
   # O Studio continua como aplicativo de console porque o FastWebUI/WebUI usa o console
   # do processo. Quando iniciado fora de um terminal, platform/StudioConsole.cpp oculta
@@ -609,3 +690,100 @@ if(ARESTRIX_WITH_ONNX AND WIN32)
     endif()
   endforeach()
 endif()
+
+# ---------------------------------------------------------------------------
+# Instalacao e CPack (opcional — suporte a `cpack -G WIX` para gerar .msi
+# corporativo compativel com Intune, SCCM e Active Directory GPO).
+# Nao exige WiX Toolset durante o build normal; usado apenas ao rodar cpack.
+# ---------------------------------------------------------------------------
+set(ARESTRIX_INSTALL_TARGETS arestrix-cli arestrix-gateway arestrix-memory arestrix-mcp-biblioteca)
+if(TARGET arestrix)
+  list(APPEND ARESTRIX_INSTALL_TARGETS arestrix)
+endif()
+
+install(TARGETS ${ARESTRIX_INSTALL_TARGETS}
+  RUNTIME DESTINATION .)
+install(TARGETS arestrix_core
+  ARCHIVE DESTINATION runtime/lib)
+
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/CppCore/src"
+  DESTINATION CppCore)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/CppCore/runtime"
+  DESTINATION CppCore)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/taskflow/taskflow"
+  DESTINATION third_party/taskflow)
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/simdjson/singleheader"
+  DESTINATION third_party/simdjson)
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/dist/index.html")
+  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/dist/"
+    DESTINATION dist)
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/CppCore/dist")
+  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/CppCore/dist/"
+    DESTINATION CppCore/dist)
+endif()
+
+install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/examples"
+  DESTINATION .
+  PATTERN ".arestrix" EXCLUDE
+  PATTERN ".workspace" EXCLUDE
+  PATTERN "build" EXCLUDE
+  PATTERN "*.log" EXCLUDE
+  PATTERN "*.exe" EXCLUDE)
+
+install(FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+  "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+  "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md"
+  "${CMAKE_CURRENT_SOURCE_DIR}/version.txt"
+  DESTINATION .)
+
+foreach(_doc_file DEPLOYMENT.md DEPLOYMENT.pt-BR.md)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_doc_file}")
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/${_doc_file}" DESTINATION .)
+  endif()
+endforeach()
+
+if(ARESTRIX_WITH_ONNX AND WIN32)
+  install(FILES ${ARESTRIX_ONNX_DLLS} DESTINATION .)
+  if(ARESTRIX_ONNXRUNTIME_LIB AND EXISTS "${ARESTRIX_ONNXRUNTIME_LIB}")
+    install(FILES "${ARESTRIX_ONNXRUNTIME_LIB}" DESTINATION runtime/lib)
+  endif()
+endif()
+
+set(ARESTRIX_CPACK_WIX_UPGRADE_GUID "8F6B2C14-4E53-4A91-9D37-B1D62E4C9A01" CACHE STRING
+  "UpgradeCode GUID estavel usado pelo gerador CPack WIX (.msi)")
+set(ARESTRIX_CPACK_WIX_INSTALL_SCOPE "perMachine" CACHE STRING
+  "Escopo do instalador MSI gerado pelo CPack WIX (perMachine ou perUser)")
+
+configure_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+  "${CMAKE_CURRENT_BINARY_DIR}/generated/LICENSE.txt"
+  COPYONLY
+)
+
+set(CPACK_PACKAGE_NAME "${ARESTRIX_PRODUCT_NAME}")
+set(CPACK_PACKAGE_VENDOR "${ARESTRIX_COMPANY_NAME}")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Visual orchestration and native C++20 compiler for AI agent pipelines")
+set(CPACK_PACKAGE_VERSION_MAJOR "${PROJECT_VERSION_MAJOR}")
+set(CPACK_PACKAGE_VERSION_MINOR "${PROJECT_VERSION_MINOR}")
+set(CPACK_PACKAGE_VERSION_PATCH "${PROJECT_VERSION_PATCH}")
+set(CPACK_PACKAGE_VERSION "${ARESTRIX_VERSION_NUMERIC}")
+set(CPACK_PACKAGE_INSTALL_DIRECTORY "Arestrix")
+set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_BINARY_DIR}/generated/LICENSE.txt")
+if(TARGET arestrix)
+  set(CPACK_PACKAGE_EXECUTABLES "arestrix;Arestrix Studio")
+endif()
+
+if(WIN32)
+  set(CPACK_GENERATOR "ZIP")
+  set(CPACK_WIX_UPGRADE_GUID "${ARESTRIX_CPACK_WIX_UPGRADE_GUID}")
+  set(CPACK_WIX_INSTALL_SCOPE "${ARESTRIX_CPACK_WIX_INSTALL_SCOPE}")
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/installer/arestrix.ico")
+    set(CPACK_WIX_PRODUCT_ICON "${CMAKE_CURRENT_SOURCE_DIR}/installer/arestrix.ico")
+  endif()
+  set(CPACK_WIX_PROPERTY_ARPURLINFOABOUT "https://github.com/frankalcantara/Arestrix")
+endif()
+
+include(CPack)

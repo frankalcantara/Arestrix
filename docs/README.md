@@ -44,6 +44,7 @@
 | [Privacy policy](../PRIVACY.md) | Local data, network access and third-party services. |
 | [Dependency advisories](security/dependency-advisories.md) | Known npm advisories, exposure analysis and mitigation status. |
 | [Release gate and artifacts](en/release.md) · [Gate de release](pt-BR/release.md) | Reproducible validation, SHA-256 manifest and SBOM before distribution. |
+| [Enterprise deployment](../DEPLOYMENT.md) · [Implantação corporativa](../DEPLOYMENT.pt-BR.md) | Opt-in Authenticode CMake signing hooks, Windows `VERSIONINFO`/`asInvoker` manifests, reproducible builds, CPack WiX MSI, network ports and AppLocker/WDAC disk paths. |
 | [Roadmap and known limitations](en/roadmap.md) · [Roadmap e limitações](pt-BR/roadmap.md) | Delivered scope, known gaps and the next planned steps. |
 | [Security policy](../SECURITY.md) | Supported versions and private vulnerability reporting. |
 | [Contributing](../CONTRIBUTING.md) | Development setup, tests, commit conventions and pull request checklist. |

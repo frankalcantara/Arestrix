@@ -59,7 +59,9 @@
         "semanticLessons": false,
         "writeBlackboard": false,
         "writeKeys": []
-      }
+      },
+      "compression": {},
+      "routing": {}
     },
     "callLimits": {
       "maxDepth": 3,
@@ -72,8 +74,8 @@
       "label": "Coordenador_Subflow",
       "type": "agent",
       "position": {
-        "x": 0,
-        "y": 0,
+        "x": -210,
+        "y": 80,
         "z": 0
       },
       "inputs": [
@@ -129,8 +131,8 @@
       "label": "Subflow_Especialista",
       "type": "subflow",
       "position": {
-        "x": 650,
-        "y": 280,
+        "x": 210,
+        "y": -140,
         "z": 0
       },
       "inputs": [
@@ -323,8 +325,8 @@
       "label": "Entrega_da_Resposta",
       "type": "output",
       "position": {
-        "x": 720,
-        "y": 0,
+        "x": 210,
+        "y": 140,
         "z": 0
       },
       "inputs": [
@@ -364,15 +366,6 @@
   ],
   "edges": [
     {
-      "id": "e_fluxo",
-      "sourceNodeId": "coordenador",
-      "sourcePortId": "coordenador_out_0",
-      "targetNodeId": "entrega",
-      "targetPortId": "entrega_in_0",
-      "kind": "flow",
-      "isFeedbackLoop": false
-    },
-    {
       "id": "e_call_subflow",
       "sourceNodeId": "coordenador",
       "sourcePortId": "coordenador_out_call",
@@ -384,6 +377,13 @@
         "onError": "fail",
         "description": "Executar o subflow especialista"
       }
+    },
+    {
+      "id": "edge_1795129179395_ef0a",
+      "sourceNodeId": "coordenador",
+      "sourcePortId": "coordenador_out_0",
+      "targetNodeId": "entrega",
+      "targetPortId": "entrega_in_0"
     }
   ]
 }

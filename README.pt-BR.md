@@ -187,6 +187,8 @@ python scripts/e2e_examples.py
 | [Memória institucional](docs/pt-BR/como-funciona-a-memoria.md#12-instituição) | `arestrix-memory`: API HTTP autenticada e MCP (stdio e `/mcp`). |
 | [Validação de skills](docs/quality/skill-reference-review.md) | Arestrix Skill Guard: NVIDIA SkillSpector + Cloudflare security-audit, lock e revisão de referências. |
 | [Exemplos](examples/README.pt-BR.md) | Quatorze projetos executáveis, de um pipeline de dois agentes a subflows chamáveis, vértices Call, chamadas assíncronas e paralelas, formulários gerados, memória de projeto, pesquisa web e compactação reversível de contexto. |
+| [Gate de release](docs/pt-BR/release.md) | Validação reproduzível, manifesto SHA-256 e SBOM antes da distribuição. |
+| [Implantação corporativa](DEPLOYMENT.pt-BR.md) | Ganchos de assinatura no CMake, metadados `VERSIONINFO`/`asInvoker`, build reproduzível, MSI via CPack WiX, portas e caminhos AppLocker/WDAC. |
 | [Registro de auditoria de testes](docs/quality/test-audit-log.md) | Rodadas cronológicas de testes e auditorias de integridade. |
 | [Plano de testes de release 2.8](docs/quality/release-test-plan.md) | Matriz atual, evidências e critérios de aceite pendentes. |
 | [Changelog](CHANGELOG.md) | Histórico de releases, mudanças e limitações conhecidas. |

@@ -1,4 +1,4 @@
-# Assinatura Authenticode dos binários do Arestrix (Windows).
+﻿# Assinatura Authenticode dos binários do Arestrix (Windows).
 #
 # Requer um certificado de assinatura de código. Nenhum segredo é gravado no repositório:
 # use ARESTRIX_SIGN_PFX + ARESTRIX_SIGN_PFX_PASSWORD ou ARESTRIX_SIGN_THUMBPRINT.
@@ -20,12 +20,21 @@
 # Assinar o llama-server.exe extraído é opcional e não altera essa verificação.
 
 param(
-    [string[]]$Path = @("build\arestrix.exe", "build\arestrix-cli.exe", "build\arestrix-gateway.exe", "build\arestrix-memory.exe"),
+    [string[]]$Path = @(
+        "build\arestrix.exe",
+        "build\arestrix-cli.exe",
+        "build\arestrix-gateway.exe",
+        "build\arestrix-memory.exe",
+        "build\arestrix-mcp-biblioteca.exe"
+    ),
     [string]$RuntimePath = "",
     [string]$PfxPath = $env:ARESTRIX_SIGN_PFX,
     [string]$PfxPassword = $env:ARESTRIX_SIGN_PFX_PASSWORD,
     [string]$Thumbprint = $env:ARESTRIX_SIGN_THUMBPRINT,
-    [string]$TimestampUrl = "http://timestamp.digicert.com"
+    [string]$CertStore = $(if ($env:ARESTRIX_SIGN_CERT_STORE) { $env:ARESTRIX_SIGN_CERT_STORE } else { "My" }),
+    [switch]$MachineStore = ($env:ARESTRIX_SIGN_MACHINE_STORE -in @("1", "true", "TRUE", "ON", "on")),
+    [string]$TimestampUrl = $(if ($null -ne $env:ARESTRIX_SIGN_TIMESTAMP_URL) { $env:ARESTRIX_SIGN_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }),
+    [switch]$SkipVerify = ($env:ARESTRIX_SIGN_VERIFY -in @("0", "false", "FALSE", "OFF", "off"))
 )
 
 $ErrorActionPreference = "Stop"
@@ -66,7 +75,8 @@ if ($RuntimePath) {
 if ($files.Count -eq 0) { throw "Nenhum arquivo para assinar." }
 
 if ($Thumbprint) {
-    $certArgs = @("/sha1", $Thumbprint, "/s", "My")
+    $certArgs = @("/sha1", $Thumbprint, "/s", $CertStore)
+    if ($MachineStore) { $certArgs += "/sm" }
 } elseif ($PfxPath) {
     if (-not (Test-Path $PfxPath)) { throw "PFX não encontrado: $PfxPath" }
     $certArgs = @("/f", (Resolve-Path $PfxPath).Path)
@@ -75,12 +85,19 @@ if ($Thumbprint) {
     throw "Defina ARESTRIX_SIGN_PFX/ARESTRIX_SIGN_PFX_PASSWORD ou ARESTRIX_SIGN_THUMBPRINT."
 }
 
+$timestampArgs = @()
+if ($TimestampUrl -and ($TimestampUrl.Trim().ToUpperInvariant() -ne "NONE")) {
+    $timestampArgs = @("/tr", $TimestampUrl.Trim(), "/td", "SHA256")
+}
+
 foreach ($file in $files) {
     Write-Host "Assinando $file"
-    & $signTool sign /fd SHA256 /tr $TimestampUrl /td SHA256 @certArgs $file
+    & $signTool sign /fd SHA256 @timestampArgs @certArgs $file
     if ($LASTEXITCODE -ne 0) { throw "Falha ao assinar $file (código $LASTEXITCODE)." }
-    & $signTool verify /pa /v $file
-    if ($LASTEXITCODE -ne 0) { throw "Falha ao verificar a assinatura de $file." }
+    if (-not $SkipVerify) {
+        & $signTool verify /pa /v $file
+        if ($LASTEXITCODE -ne 0) { throw "Falha ao verificar a assinatura de $file." }
+    }
 }
 
 Write-Host "Assinatura concluída: $($files.Count) arquivo(s)."

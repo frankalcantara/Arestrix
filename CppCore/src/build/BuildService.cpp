@@ -44,6 +44,160 @@ std::string exeName(const std::string& base) { return base + ".exe"; }
 std::string exeName(const std::string& base) { return base; }
 #endif
 
+std::string escapeRcString(const std::string& input) {
+    std::string out;
+    out.reserve(input.size() + 8);
+    for (unsigned char c : input) {
+        if (c == '\r' || c == '\n' || c == '\t') {
+            out.push_back(' ');
+        } else if (c == '\\') {
+            out += "\\\\";
+        } else if (c == '"') {
+            out += "\"\"";
+        } else if (c >= 0x20) {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    return out;
+}
+
+std::string formatRcVersionComma(const std::string& version) {
+    int parts[4] = {1, 0, 0, 0};
+    int idx = 0;
+    size_t i = 0;
+    while (i < version.size() && idx < 4) {
+        while (i < version.size() && (version[i] < '0' || version[i] > '9')) {
+            if (version[i] == '-' || version[i] == '+') return std::to_string(parts[0]) + "," +
+                std::to_string(parts[1]) + "," + std::to_string(parts[2]) + "," + std::to_string(parts[3]);
+            ++i;
+        }
+        if (i >= version.size()) break;
+        int val = 0;
+        while (i < version.size() && version[i] >= '0' && version[i] <= '9') {
+            val = val * 10 + (version[i] - '0');
+            if (val > 65535) val = 65535;
+            ++i;
+        }
+        parts[idx++] = val;
+        if (i < version.size() && version[i] == '.') ++i;
+    }
+    return std::to_string(parts[0]) + "," + std::to_string(parts[1]) + "," +
+           std::to_string(parts[2]) + "," + std::to_string(parts[3]);
+}
+
+bool isReproducibleBuildEnabled() {
+    std::string v = platform::getEnv("ARESTRIX_REPRODUCIBLE_BUILD");
+    if (v.empty()) return true;
+    for (char& c : v) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return !(v == "0" || v == "off" || v == "false" || v == "no");
+}
+
+std::string buildGeneratedManifestXml() {
+    return
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+        "<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\r\n"
+        "  <trustInfo xmlns=\"urn:schemas-microsoft-com:asm.v3\">\r\n"
+        "    <security>\r\n"
+        "      <requestedPrivileges>\r\n"
+        "        <requestedExecutionLevel level=\"asInvoker\" uiAccess=\"false\"/>\r\n"
+        "      </requestedPrivileges>\r\n"
+        "    </security>\r\n"
+        "  </trustInfo>\r\n"
+        "  <compatibility xmlns=\"urn:schemas-microsoft-com:compatibility.v1\">\r\n"
+        "    <application>\r\n"
+        "      <supportedOS Id=\"{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}\"/>\r\n"
+        "    </application>\r\n"
+        "  </compatibility>\r\n"
+        "  <application xmlns=\"urn:schemas-microsoft-com:asm.v3\">\r\n"
+        "    <windowsSettings>\r\n"
+        "      <longPathAware xmlns=\"http://schemas.microsoft.com/SMI/2016/WindowsSettings\">true</longPathAware>\r\n"
+        "    </windowsSettings>\r\n"
+        "  </application>\r\n"
+        "</assembly>\r\n";
+}
+
+std::string buildGeneratedVersionRc(const core::Graph& graph, const fs::path& projectRoot) {
+    const auto& meta = graph.getMetadata();
+    std::string productName = meta.graphName;
+    std::string description = meta.description;
+    std::string version = meta.version;
+    std::string company = "Arestrix";
+    std::string originalFilename = "pipeline_app.exe";
+
+    std::error_code ec;
+    const fs::path manifestPath = projectRoot / "arestrix.project.json";
+    if (fs::is_regular_file(manifestPath, ec)) {
+        std::ifstream in(manifestPath, std::ios::binary);
+        if (in.is_open()) {
+            std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            if (auto parsed = jsonutil::tryParse(raw); parsed && parsed->is_object()) {
+                if (productName.empty()) productName = parsed->value("name", std::string());
+                if (description.empty()) description = parsed->value("description", std::string());
+                if (version.empty()) version = parsed->value("version", std::string());
+                if (parsed->contains("runner") && (*parsed)["runner"].is_object()) {
+                    const auto& runner = (*parsed)["runner"];
+                    if (auto t = runner.value("title", std::string()); !t.empty()) productName = t;
+                    if (auto d = runner.value("description", std::string()); !d.empty()) description = d;
+                    if (auto v = runner.value("version", std::string()); !v.empty()) version = v;
+                    if (auto outName = runner.value("outputName", std::string()); !outName.empty()) {
+                        originalFilename = outName;
+                        if (originalFilename.size() < 4 ||
+                            originalFilename.substr(originalFilename.size() - 4) != ".exe") {
+                            originalFilename += ".exe";
+                        }
+                    }
+                    if (runner.contains("packaging") && runner["packaging"].is_object()) {
+                        if (auto pub = runner["packaging"].value("publisher", std::string()); !pub.empty()) {
+                            company = pub;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (productName.empty()) productName = "Arestrix Pipeline Runner";
+    if (description.empty()) description = productName;
+    if (version.empty()) version = "1.0.0";
+    std::string internalName = fs::path(originalFilename).stem().string();
+    if (internalName.empty()) internalName = "pipeline_app";
+
+    const std::string verComma = formatRcVersionComma(version);
+    std::ostringstream rc;
+    rc << "// Generated by Arestrix BuildService (Windows VERSIONINFO metadata)\n"
+       << "#include <winver.h>\n\n"
+       << "VS_VERSION_INFO VERSIONINFO\n"
+       << " FILEVERSION " << verComma << "\n"
+       << " PRODUCTVERSION " << verComma << "\n"
+       << " FILEFLAGSMASK 0x3fL\n"
+       << " FILEFLAGS 0x0L\n"
+       << " FILEOS VOS_NT_WINDOWS32\n"
+       << " FILETYPE VFT_APP\n"
+       << " FILESUBTYPE 0x0L\n"
+       << "BEGIN\n"
+       << "  BLOCK \"StringFileInfo\"\n"
+       << "  BEGIN\n"
+       << "    BLOCK \"040904b0\"\n"
+       << "    BEGIN\n"
+       << "      VALUE \"CompanyName\", \"" << escapeRcString(company) << "\"\n"
+       << "      VALUE \"FileDescription\", \"" << escapeRcString(description) << "\"\n"
+       << "      VALUE \"FileVersion\", \"" << escapeRcString(version) << "\"\n"
+       << "      VALUE \"InternalName\", \"" << escapeRcString(internalName) << "\"\n"
+       << "      VALUE \"OriginalFilename\", \"" << escapeRcString(originalFilename) << "\"\n"
+       << "      VALUE \"ProductName\", \"" << escapeRcString(productName) << "\"\n"
+       << "      VALUE \"ProductVersion\", \"" << escapeRcString(version) << "\"\n"
+       << "    END\n"
+       << "  END\n"
+       << "  BLOCK \"VarFileInfo\"\n"
+       << "  BEGIN\n"
+       << "    VALUE \"Translation\", 0x409, 1200\n"
+       << "  END\n"
+       << "END\n";
+    return rc.str();
+}
+
 std::string newRunId() {
     static std::atomic<unsigned long long> counter{0};
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -214,9 +368,21 @@ BuildResult buildImpl(const core::Graph& graph,
         }
     }
 
+    std::string rcSource;
+    std::string manifestSource;
+    const bool reproducible = isReproducibleBuildEnabled();
+    if (tc.kind == Toolchain::Kind::Msvc) {
+        rcSource = buildGeneratedVersionRc(graph, projectRoot);
+        manifestSource = buildGeneratedManifestXml();
+        writeIfChanged(buildDir / "pipeline_app.rc", rcSource);
+        writeIfChanged(buildDir / "pipeline_app.manifest", manifestSource);
+    }
+
     fs::path exePath = buildDir / exeName("pipeline_app");
     fs::path hashFile = buildDir / "main.hash";
-    std::string hash = std::to_string(fnv1a(source)) + "|" + std::to_string(fnv1a(subflowSource)) + "|" + rt.coreLib.string() + "|" +
+    std::string hash = std::to_string(fnv1a(source)) + "|" + std::to_string(fnv1a(subflowSource)) + "|" +
+                       std::to_string(fnv1a(rcSource)) + "|" + std::to_string(fnv1a(manifestSource)) + "|" +
+                       (reproducible ? "repro=1|" : "repro=0|") + rt.coreLib.string() + "|" +
                        std::to_string(fs::exists(rt.coreLib, ec) ? fs::last_write_time(rt.coreLib, ec).time_since_epoch().count() : 0);
     bool upToDate = false;
     if (fs::exists(exePath, ec) && fs::exists(hashFile, ec)) {
@@ -239,12 +405,17 @@ BuildResult buildImpl(const core::Graph& graph,
             std::ostringstream cmd;
             cmd << "chcp 65001 >nul && set VSLANG=1033 && ";
             if (!tc.vcvars.empty()) cmd << "call \"" << tc.vcvars << "\" >nul && ";
-            cmd << "cl /nologo /std:c++20 /EHsc /O2 /MD /utf-8 /permissive- /Zc:__cplusplus /W3 "
-                << "/I\"" << rt.taskflowInclude.string() << "\" /I\"" << rt.srcInclude.string() << "\" "
+            cmd << "rc /nologo /c65001 /fo pipeline_app.res pipeline_app.rc && ";
+            cmd << "cl /nologo /std:c++20 /EHsc /O2 /MD /utf-8 /permissive- /Zc:__cplusplus /W3 ";
+            if (reproducible) cmd << "/Brepro ";
+            cmd << "/I\"" << rt.taskflowInclude.string() << "\" /I\"" << rt.srcInclude.string() << "\" "
                 << "/I\"" << rt.simdjsonInclude.string() << "\" "
                 << "main.cpp " << (hasSubflows ? "subflows.cpp " : "")
                 << "/Fe:\"" << exePath.filename().string() << "\" "
-                << "/link /nologo \"" << rt.coreLib.string() << "\" ";
+                << "/link /nologo ";
+            if (reproducible) cmd << "/Brepro /PDBALTPATH:%_PDB% ";
+            cmd << "/MANIFEST:EMBED /MANIFESTINPUT:pipeline_app.manifest pipeline_app.res \""
+                << rt.coreLib.string() << "\" ";
             // O core pode ter sido compilado com ONNX (instalador oficial). Nesse caso o
             // executavel gerado precisa da import lib; dxgi e sempre necessario pelo detector
             // de GPUs do core.
@@ -254,10 +425,15 @@ BuildResult buildImpl(const core::Graph& graph,
             cmd << "winhttp.lib advapi32.lib ole32.lib shell32.lib user32.lib dxgi.lib";
             spec.shellCommand = cmd.str();
         } else {
-            spec.argv = {tc.compiler, "-std=c++20", "-O2", "-pthread",
-                         "-I" + rt.taskflowInclude.string(), "-I" + rt.srcInclude.string(),
-                         "-I" + rt.simdjsonInclude.string(),
-                         "main.cpp"};
+            spec.argv = {tc.compiler, "-std=c++20", "-O2", "-pthread"};
+            if (reproducible) {
+                spec.argv.push_back("-ffile-prefix-map=" + projectRoot.string() + "=.");
+                spec.argv.push_back("-ffile-prefix-map=" + rt.home.string() + "=arestrix");
+            }
+            spec.argv.push_back("-I" + rt.taskflowInclude.string());
+            spec.argv.push_back("-I" + rt.srcInclude.string());
+            spec.argv.push_back("-I" + rt.simdjsonInclude.string());
+            spec.argv.push_back("main.cpp");
             if (hasSubflows) spec.argv.push_back("subflows.cpp");
             spec.argv.push_back(rt.coreLib.string());
             spec.argv.push_back("-o");

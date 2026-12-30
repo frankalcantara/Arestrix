@@ -27,6 +27,7 @@
 - [`arestrix-cli`](arestrix-cli.md) — headless execution for CI, servers and scripts.
 - [Development](development.md) - repository layout, build hardening, tests and third-party policy.
 - [Release gate and artifacts](release.md) - reproducible validation, SHA-256 manifest and SBOM.
+- [Enterprise deployment](../../DEPLOYMENT.md) - opt-in Authenticode CMake hooks, Windows `VERSIONINFO`/`asInvoker` manifests, reproducible builds, CPack WiX MSI, ports and AppLocker/WDAC paths.
 - [Brand](brand.md) — logo usage, palette and typography.
 - [Portuguese documentation](../pt-BR/README.md) — the same guides in Portuguese.
 

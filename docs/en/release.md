@@ -217,18 +217,24 @@ packaging on every pull request. Local validation covers `dpkg-deb --info`, `dpk
 and `desktop-file-validate`. A real `apt`/`dpkg` install on a clean machine and the AppImage remain
 pending.
 
-## 4. Alternative: local PFX/thumbprint signing
+## 4. Enterprise signing, CPack WiX MSI and internal deployment
 
-The automated release publishes unsigned artifacts. The script below is an optional manual step for organizations that have their own code-signing certificate. After the gate passes, sign the executables with a local corporate certificate:
+The automated release publishes unsigned artifacts. Organizations compiling and distributing Arestrix or generated standalone runners internally can use the opt-in hooks without modifying the repository:
+
+- **CMake `POST_BUILD` signing hook:** configure with `-DARESTRIX_SIGN_BINARIES=ON` (or `python CppCore/dev.py --no-run --sign`) and set `ARESTRIX_SIGN_THUMBPRINT` or `ARESTRIX_SIGN_PFX` (+ `ARESTRIX_SIGN_PFX_PASSWORD` via environment variable) and an optional RFC 3161 `ARESTRIX_SIGN_TIMESTAMP_URL` (or `NONE` for air-gapped networks).
+- **CPack WiX MSI installer:** after building the frontend and native targets, run `cpack --config build/CPackConfig.cmake -G WIX -B release` to generate a `.msi` installer for Intune, SCCM or Active Directory GPO.
+- **Batch signing script:** after the gate passes, sign executables or MSI/MSIX artifacts with a local corporate certificate:
 
 ```powershell
 $env:ARESTRIX_SIGN_PFX = "C:\secrets\arestrix.pfx"
 $env:ARESTRIX_SIGN_PFX_PASSWORD = "..."
+$env:ARESTRIX_SIGN_TIMESTAMP_URL = "http://timestamp.digicert.com" # or internal RFC 3161 TSA
 pwsh scripts/sign-windows.ps1
 ```
 
-Alternatively use `ARESTRIX_SIGN_THUMBPRINT` for a certificate installed in `My`. The script covers
-`arestrix.exe`, `arestrix-cli.exe`, `arestrix-gateway.exe`, `arestrix-memory.exe` and an optional `-RuntimePath`.
+Alternatively use `ARESTRIX_SIGN_THUMBPRINT` for a certificate installed in `My` (add `-MachineStore` for `LocalMachine\My`). The script covers `arestrix.exe`, `arestrix-cli.exe`, `arestrix-gateway.exe`, `arestrix-memory.exe`, `arestrix-mcp-biblioteca.exe`, optional `-RuntimePath`, or explicit `-Path` lists (including generated runners and `.msi` packages).
+
+See the complete [Enterprise Deployment Guide](../../DEPLOYMENT.md) for Windows `VERSIONINFO`/`asInvoker` manifests, reproducible builds, firewall port matrix, AppLocker/WDAC paths and silent `msiexec` deployment examples.
 
 ## 5. Not in phase 5A
 

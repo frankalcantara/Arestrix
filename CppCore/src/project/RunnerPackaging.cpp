@@ -243,7 +243,35 @@ bool RunnerPackaging::generateWiXInstaller(
     {
         std::ofstream ps1(ps1Path, std::ios::trunc);
         ps1 << "# Script PowerShell para construcao automatizada do pacote corporativo MSI\r\n";
+        ps1 << "# Assinatura Authenticode opcional: defina ARESTRIX_SIGN_THUMBPRINT ou ARESTRIX_SIGN_PFX\r\n";
+        ps1 << "# (e opcionalmente ARESTRIX_SIGN_PFX_PASSWORD / ARESTRIX_SIGN_TIMESTAMP_URL).\r\n";
         ps1 << "$ErrorActionPreference = 'Stop'\r\n";
+        ps1 << "function Invoke-OptionalAuthenticodeSign([string]$TargetFile) {\r\n";
+        ps1 << "    if (-not $env:ARESTRIX_SIGN_THUMBPRINT -and -not $env:ARESTRIX_SIGN_PFX) { return }\r\n";
+        ps1 << "    $st = Get-Command signtool.exe -ErrorAction SilentlyContinue\r\n";
+        ps1 << "    $signTool = if ($st) { $st.Source } else {\r\n";
+        ps1 << "        Get-ChildItem 'C:\\Program Files (x86)\\Windows Kits\\10\\bin' -Directory -ErrorAction SilentlyContinue |\r\n";
+        ps1 << "            Sort-Object Name -Descending |\r\n";
+        ps1 << "            ForEach-Object { Join-Path $_.FullName 'x64\\signtool.exe' } |\r\n";
+        ps1 << "            Where-Object { Test-Path $_ } | Select-Object -First 1\r\n";
+        ps1 << "    }\r\n";
+        ps1 << "    if (-not $signTool) { throw 'signtool.exe nao encontrado (instale o Windows SDK Signing Tools).' }\r\n";
+        ps1 << "    $argsList = @('sign', '/fd', 'SHA256')\r\n";
+        ps1 << "    $tsUrl = if ($null -ne $env:ARESTRIX_SIGN_TIMESTAMP_URL) { $env:ARESTRIX_SIGN_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }\r\n";
+        ps1 << "    if ($tsUrl -and ($tsUrl.Trim().ToUpperInvariant() -ne 'NONE')) { $argsList += @('/tr', $tsUrl.Trim(), '/td', 'SHA256') }\r\n";
+        ps1 << "    if ($env:ARESTRIX_SIGN_THUMBPRINT) {\r\n";
+        ps1 << "        $store = if ($env:ARESTRIX_SIGN_CERT_STORE) { $env:ARESTRIX_SIGN_CERT_STORE } else { 'My' }\r\n";
+        ps1 << "        $argsList += @('/sha1', $env:ARESTRIX_SIGN_THUMBPRINT, '/s', $store)\r\n";
+        ps1 << "        if ($env:ARESTRIX_SIGN_MACHINE_STORE -in @('1','true','TRUE','ON','on')) { $argsList += '/sm' }\r\n";
+        ps1 << "    } else {\r\n";
+        ps1 << "        $argsList += @('/f', (Resolve-Path $env:ARESTRIX_SIGN_PFX).Path)\r\n";
+        ps1 << "        if ($env:ARESTRIX_SIGN_PFX_PASSWORD) { $argsList += @('/p', $env:ARESTRIX_SIGN_PFX_PASSWORD) }\r\n";
+        ps1 << "    }\r\n";
+        ps1 << "    $argsList += $TargetFile\r\n";
+        ps1 << "    Write-Host \"[Arestrix] Assinando $TargetFile...\" -ForegroundColor Cyan\r\n";
+        ps1 << "    & $signTool @argsList\r\n";
+        ps1 << "    if ($LASTEXITCODE -ne 0) { throw \"Falha ao assinar $TargetFile (codigo $LASTEXITCODE).\" }\r\n";
+        ps1 << "}\r\n";
         ps1 << "$wixInstalled = (Get-Command candle.exe -ErrorAction SilentlyContinue)\r\n";
         ps1 << "if (-not $wixInstalled) {\r\n";
         ps1 << "    Write-Host '[Arestrix] WiX Toolset nao localizado no PATH.' -ForegroundColor Yellow\r\n";
@@ -251,9 +279,11 @@ bool RunnerPackaging::generateWiXInstaller(
         ps1 << "    exit 1\r\n";
         ps1 << "}\r\n";
         ps1 << "Set-Location $PSScriptRoot\r\n";
+        ps1 << "if (Test-Path '" << exeName << "') { Invoke-OptionalAuthenticodeSign (Resolve-Path '" << exeName << "').Path }\r\n";
         ps1 << "& candle.exe -nologo -arch x64 installer.wxs -out installer.wixobj\r\n";
         ps1 << "& light.exe -nologo -ext WixUIExtension installer.wixobj -out '" << safeId << ".msi'\r\n";
         ps1 << "if (Test-Path '" << safeId << ".msi') {\r\n";
+        ps1 << "    Invoke-OptionalAuthenticodeSign (Resolve-Path '" << safeId << ".msi').Path\r\n";
         ps1 << "    Write-Host '[Sucesso] Instalador MSI pronto para homologacao Intune/SCCM: " << safeId << ".msi' -ForegroundColor Green\r\n";
         ps1 << "}\r\n";
     }
@@ -335,6 +365,8 @@ bool RunnerPackaging::generateMsixPackage(
     {
         std::ofstream ps1(msixScript, std::ios::trunc);
         ps1 << "# Script PowerShell de Empacotamento MSIX para Microsoft Intune e SCCM\r\n";
+        ps1 << "# Assinatura Authenticode opcional: defina ARESTRIX_SIGN_THUMBPRINT ou ARESTRIX_SIGN_PFX\r\n";
+        ps1 << "# (e opcionalmente ARESTRIX_SIGN_PFX_PASSWORD / ARESTRIX_SIGN_TIMESTAMP_URL).\r\n";
         ps1 << "$ErrorActionPreference = 'Stop'\r\n";
         ps1 << "Set-Location $PSScriptRoot\r\n";
         ps1 << "$OutputPackage = Join-Path $PSScriptRoot '" << sanitizeIdentifier(appId) << ".msix'\r\n";
@@ -344,8 +376,34 @@ bool RunnerPackaging::generateMsixPackage(
         ps1 << "    exit 1\r\n";
         ps1 << "}\r\n";
         ps1 << "& MakeAppx.exe pack /d $PSScriptRoot /p $OutputPackage /nv /o\r\n";
-        ps1 << "Write-Host \"[Sucesso] Pacote MSIX corporativo gerado: $OutputPackage\" -ForegroundColor Green\r\n";
-        ps1 << "Write-Host 'Para assinar digitalmente: signtool.exe sign /fd SHA256 /a $OutputPackage' -ForegroundColor Cyan\r\n";
+        ps1 << "if ($env:ARESTRIX_SIGN_THUMBPRINT -or $env:ARESTRIX_SIGN_PFX) {\r\n";
+        ps1 << "    $st = Get-Command signtool.exe -ErrorAction SilentlyContinue\r\n";
+        ps1 << "    $signTool = if ($st) { $st.Source } else {\r\n";
+        ps1 << "        Get-ChildItem 'C:\\Program Files (x86)\\Windows Kits\\10\\bin' -Directory -ErrorAction SilentlyContinue |\r\n";
+        ps1 << "            Sort-Object Name -Descending |\r\n";
+        ps1 << "            ForEach-Object { Join-Path $_.FullName 'x64\\signtool.exe' } |\r\n";
+        ps1 << "            Where-Object { Test-Path $_ } | Select-Object -First 1\r\n";
+        ps1 << "    }\r\n";
+        ps1 << "    if (-not $signTool) { throw 'signtool.exe nao encontrado (instale o Windows SDK Signing Tools).' }\r\n";
+        ps1 << "    $argsList = @('sign', '/fd', 'SHA256')\r\n";
+        ps1 << "    $tsUrl = if ($null -ne $env:ARESTRIX_SIGN_TIMESTAMP_URL) { $env:ARESTRIX_SIGN_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }\r\n";
+        ps1 << "    if ($tsUrl -and ($tsUrl.Trim().ToUpperInvariant() -ne 'NONE')) { $argsList += @('/tr', $tsUrl.Trim(), '/td', 'SHA256') }\r\n";
+        ps1 << "    if ($env:ARESTRIX_SIGN_THUMBPRINT) {\r\n";
+        ps1 << "        $store = if ($env:ARESTRIX_SIGN_CERT_STORE) { $env:ARESTRIX_SIGN_CERT_STORE } else { 'My' }\r\n";
+        ps1 << "        $argsList += @('/sha1', $env:ARESTRIX_SIGN_THUMBPRINT, '/s', $store)\r\n";
+        ps1 << "        if ($env:ARESTRIX_SIGN_MACHINE_STORE -in @('1','true','TRUE','ON','on')) { $argsList += '/sm' }\r\n";
+        ps1 << "    } else {\r\n";
+        ps1 << "        $argsList += @('/f', (Resolve-Path $env:ARESTRIX_SIGN_PFX).Path)\r\n";
+        ps1 << "        if ($env:ARESTRIX_SIGN_PFX_PASSWORD) { $argsList += @('/p', $env:ARESTRIX_SIGN_PFX_PASSWORD) }\r\n";
+        ps1 << "    }\r\n";
+        ps1 << "    $argsList += $OutputPackage\r\n";
+        ps1 << "    & $signTool @argsList\r\n";
+        ps1 << "    if ($LASTEXITCODE -ne 0) { throw \"Falha ao assinar $OutputPackage (codigo $LASTEXITCODE).\" }\r\n";
+        ps1 << "    Write-Host \"[Sucesso] Pacote MSIX corporativo assinado: $OutputPackage\" -ForegroundColor Green\r\n";
+        ps1 << "} else {\r\n";
+        ps1 << "    Write-Host \"[Sucesso] Pacote MSIX corporativo gerado: $OutputPackage\" -ForegroundColor Green\r\n";
+        ps1 << "    Write-Host 'Defina ARESTRIX_SIGN_THUMBPRINT ou ARESTRIX_SIGN_PFX para assinar automaticamente.' -ForegroundColor Cyan\r\n";
+        ps1 << "}\r\n";
     }
     outFiles.push_back(msixScript.string());
 

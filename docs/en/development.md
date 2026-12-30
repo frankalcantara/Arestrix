@@ -59,6 +59,8 @@ The `CppCore/dev.py` script automates the full local development and build loop 
 | `python CppCore/dev.py --clang-tidy` | Runs static analysis via **Clang-Tidy** using enterprise rules in `.clang-tidy` (C++ Core Guidelines and CERT C++). |
 | `python CppCore/dev.py --cppcheck` | Runs behavioral static analysis via **Cppcheck**. |
 | `python CppCore/dev.py --no-hardening` | Disables strict memory mitigation flags (useful for specific profiling scenarios). |
+| `python CppCore/dev.py --sign` | Opt-in Windows `POST_BUILD` Authenticode signing (`-DARESTRIX_SIGN_BINARIES=ON`, configured via `ARESTRIX_SIGN_*` env vars). |
+| `python CppCore/dev.py --no-reproducible` | Disables reproducible build flags (`/Brepro`, `-ffile-prefix-map`) enabled by default. |
 
 ### Active Protection Layers in CMake
 
@@ -70,6 +72,8 @@ The `arestrix_security_flags` interface library in [`CMakeLists.txt`](../../CMak
   - **Security Development Lifecycle (`/sdl`):** Enforces additional Microsoft runtime and buffer security checks.
   - **Address Space Randomization (`/DYNAMICBASE` & `/HIGHENTROPYVA`):** Enables 64-bit high-entropy ASLR.
   - **Data Execution Prevention (`/NXCOMPAT`):** Prevents executing code from memory segments designated as data (stack/heap).
+  - **Reproducible Builds (`ARESTRIX_REPRODUCIBLE_BUILD=ON`):** Passes `/Brepro`, `/PDBALTPATH:%_PDB%`, and (on VS 2022+) `/experimental:deterministic /pathmap:...` to eliminate local workstation paths and variable timestamps.
+  - **Windows Metadata & Manifest:** Embeds `VERSIONINFO` (`CppCore/resources/version.rc.in`) and an explicit `asInvoker` manifest (`CppCore/resources/app.manifest`) into all Windows executables and generated runners.
   - **Code Quality and Third-Party Isolation:** Builds Arestrix code under `/W4`, while isolating external C libraries (`sqlite3.c`, `simdjson.cpp`, `webui.c`) with `/w` to eliminate false positives.
 - **On Linux (GCC/Clang):**
   - **Hardened Stack Protection:** `-fstack-protector-strong`.
@@ -77,6 +81,9 @@ The `arestrix_security_flags` interface library in [`CMakeLists.txt`](../../CMak
   - **Full RELRO:** `-Wl,-z,relro,-z,now` (marks dynamic symbol tables as read-only).
   - **Non-Executable Stack:** `-Wl,-z,noexecstack`.
   - **Format Security:** `-Wformat=2 -Wformat-security`.
+  - **Reproducible Builds (`ARESTRIX_REPRODUCIBLE_BUILD=ON`):** Strips local source/build paths with `-ffile-prefix-map`.
+
+For opt-in Authenticode signing hooks (`-DARESTRIX_SIGN_BINARIES=ON`) and CPack WiX MSI generation (`cpack -G WIX`), see the [Enterprise Deployment Guide](../../DEPLOYMENT.md).
 
 ## Tests and verification gate
 

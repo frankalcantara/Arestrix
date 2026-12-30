@@ -215,18 +215,24 @@ cada pull request. A validação local cobre `dpkg-deb --info`, `dpkg-deb -x`, e
 `desktop-file-validate`. A instalação real com `apt`/`dpkg` em máquina limpa e o AppImage ainda estão
 pendentes.
 
-## 4. Alternativa: assinatura local com PFX/thumbprint
+## 4. Assinatura corporativa, CPack WiX MSI e implantação interna
 
-O release automatizado publica artefatos sem assinatura. O script abaixo é uma etapa manual opcional para organizações que possuem certificado de assinatura de código próprio. Depois do gate aprovado, assine os executáveis com um certificado corporativo local:
+O release automatizado publica artefatos sem assinatura. Organizações que compilam e distribuem o Arestrix ou runners independentes internamente podem usar os ganchos opcionais sem alterar o repositório:
+
+- **Gancho de assinatura `POST_BUILD` no CMake:** configure com `-DARESTRIX_SIGN_BINARIES=ON` (ou `python CppCore/dev.py --no-run --sign`) e defina `ARESTRIX_SIGN_THUMBPRINT` ou `ARESTRIX_SIGN_PFX` (+ `ARESTRIX_SIGN_PFX_PASSWORD` exclusivamente por variável de ambiente) e `ARESTRIX_SIGN_TIMESTAMP_URL` RFC 3161 opcional (ou `NONE` para redes isoladas).
+- **Instalador MSI via CPack + WiX:** após compilar o frontend e os alvos nativos, execute `cpack --config build/CPackConfig.cmake -G WIX -B release` para gerar um `.msi` compatível com Intune, SCCM e Active Directory GPO.
+- **Script de assinatura em lote:** depois do gate aprovado, assine executáveis ou pacotes MSI/MSIX com um certificado corporativo local:
 
 ```powershell
 $env:ARESTRIX_SIGN_PFX = "C:\secrets\arestrix.pfx"
 $env:ARESTRIX_SIGN_PFX_PASSWORD = "..."
+$env:ARESTRIX_SIGN_TIMESTAMP_URL = "http://timestamp.digicert.com" # ou TSA RFC 3161 interno
 pwsh scripts/sign-windows.ps1
 ```
 
-Como alternativa, use `ARESTRIX_SIGN_THUMBPRINT` para um certificado instalado em `My`. O script cobre
-`arestrix.exe`, `arestrix-cli.exe`, `arestrix-gateway.exe`, `arestrix-memory.exe` e um `-RuntimePath` opcional.
+Como alternativa, use `ARESTRIX_SIGN_THUMBPRINT` para um certificado instalado em `My` (adicione `-MachineStore` para `LocalMachine\My`). O script cobre `arestrix.exe`, `arestrix-cli.exe`, `arestrix-gateway.exe`, `arestrix-memory.exe`, `arestrix-mcp-biblioteca.exe`, `-RuntimePath` opcional ou listas explícitas via `-Path` (incluindo runners gerados e pacotes `.msi`).
+
+Veja o [Guia de Implantação Corporativa](../../DEPLOYMENT.pt-BR.md) completo para metadados `VERSIONINFO`/`asInvoker`, builds reproduzíveis, matriz de portas de firewall, caminhos AppLocker/WDAC e exemplos de implantação silenciosa com `msiexec`.
 
 ## 5. Fora da fase 5A
 
