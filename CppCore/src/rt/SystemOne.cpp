@@ -1,3 +1,4 @@
+#include "platform/Process.hpp"
 #include "rt/SystemOne.hpp"
 
 #include <algorithm>
@@ -13,7 +14,7 @@ namespace rt {
 namespace {
 
 std::string envOr(const char* name, const std::string& fallback) {
-    const char* value = std::getenv(name);
+    const char* value = ::taskforge::platform::getEnvCStr(name);
     return value && *value ? std::string(value) : fallback;
 }
 

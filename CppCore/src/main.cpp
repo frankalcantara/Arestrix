@@ -70,17 +70,17 @@ std::vector<std::filesystem::path> allowedRoots() {
 // ambiente do sistema / cofre. No Windows usa %APPDATA%; no Linux usa XDG/HOME.
 std::filesystem::path studioConfigPath() {
 #ifdef _WIN32
-    if (const char* appdata = std::getenv("APPDATA"); appdata && *appdata) {
+    if (const char* appdata = ::taskforge::platform::getEnvCStr("APPDATA"); appdata && *appdata) {
         return std::filesystem::path(appdata) / "Arestrix" / "studio.config.json";
     }
-    if (const char* local = std::getenv("LOCALAPPDATA"); local && *local) {
+    if (const char* local = ::taskforge::platform::getEnvCStr("LOCALAPPDATA"); local && *local) {
         return std::filesystem::path(local) / "Arestrix" / "studio.config.json";
     }
 #else
-    if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg) {
+    if (const char* xdg = ::taskforge::platform::getEnvCStr("XDG_CONFIG_HOME"); xdg && *xdg) {
         return std::filesystem::path(xdg) / "arestrix" / "studio.config.json";
     }
-    if (const char* home = std::getenv("HOME"); home && *home) {
+    if (const char* home = ::taskforge::platform::getEnvCStr("HOME"); home && *home) {
         return std::filesystem::path(home) / ".config" / "arestrix" / "studio.config.json";
     }
 #endif
@@ -583,7 +583,7 @@ bool configureProjectMemory(const std::string& projectId, bool persistent) {
             return taskforge::rt::runCreditAuditInContainers(request);
         });
         memory.setCreditAuditBudget([](const taskforge::Json& request) {
-            const char* db = std::getenv("ARESTRIX_GATEWAY_DB");
+            const char* db = ::taskforge::platform::getEnvCStr("ARESTRIX_GATEWAY_DB");
             if (!db || !*db) {
                 return taskforge::Json{{"ok", true}, {"allowed", true},
                                        {"mode", "local"}};
@@ -632,7 +632,7 @@ bool configureProjectMemory(const std::string& projectId, bool persistent) {
 }
 
 std::string workspaceIdForRoot() {
-    if (const char* env = std::getenv("ARESTRIX_WORKSPACE_ID"); env && *env) return env;
+    if (const char* env = ::taskforge::platform::getEnvCStr("ARESTRIX_WORKSPACE_ID"); env && *env) return env;
     std::string id = std::filesystem::path(activeMemoryRoot()).filename().string();
     return id.empty() ? "default" : id;
 }
@@ -3512,9 +3512,9 @@ static std::string trimRunnerKey(const std::string& value) {
 
 static std::string runnerTrustAnchor() {
     std::string key;
-    if (const char* envKey = std::getenv("ARESTRIX_RUNNER_PUBLIC_KEY")) {
+    if (const char* envKey = ::taskforge::platform::getEnvCStr("ARESTRIX_RUNNER_PUBLIC_KEY")) {
         key = envKey;
-    } else if (const char* envFile = std::getenv("ARESTRIX_RUNNER_PUBLIC_KEY_FILE")) {
+    } else if (const char* envFile = ::taskforge::platform::getEnvCStr("ARESTRIX_RUNNER_PUBLIC_KEY_FILE")) {
         std::ifstream in(envFile);
         if (in.is_open()) {
             std::stringstream ss;

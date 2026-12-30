@@ -1,3 +1,4 @@
+#include "platform/Process.hpp"
 #include "EmbeddingProvider.hpp"
 
 #include <algorithm>
@@ -22,7 +23,7 @@ std::string lower(std::string value) {
 }
 
 std::string envOr(const char* name, const std::string& fallback = "") {
-    if (const char* value = std::getenv(name); value && *value) return std::string(value);
+    if (const char* value = ::taskforge::platform::getEnvCStr(name); value && *value) return std::string(value);
     return fallback;
 }
 

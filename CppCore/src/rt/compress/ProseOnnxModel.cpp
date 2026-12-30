@@ -1,3 +1,4 @@
+#include "platform/Process.hpp"
 #include "rt/compress/ProseOnnxModel.hpp"
 
 #include "rt/compress/ProseTokenizer.hpp"
@@ -193,7 +194,7 @@ private:
         try {
             env_ = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "arestrix-kompress");
 
-            const char* epEnv = std::getenv("ARESTRIX_PROSE_EP");
+            const char* epEnv = ::taskforge::platform::getEnvCStr("ARESTRIX_PROSE_EP");
             const std::string wanted = epEnv ? epEnv : "auto";
             bool usedDml = false;
 
@@ -233,21 +234,21 @@ private:
         try {
             Ort::SessionOptions options;
             int threads = 4;
-            if (const char* envThreads = std::getenv("ARESTRIX_PROSE_THREADS")) {
+            if (const char* envThreads = ::taskforge::platform::getEnvCStr("ARESTRIX_PROSE_THREADS")) {
                 threads = std::atoi(envThreads);
             }
             options.SetIntraOpNumThreads(threads < 0 ? 0 : threads);
             options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
             // O DML avisa que alguns nos de shape ficam no CPU; isso e esperado e poluiria o
             // Console. ARESTRIX_PROSE_DEBUG=1 mantem os avisos para diagnostico.
-            if (!std::getenv("ARESTRIX_PROSE_DEBUG")) {
+            if (!::taskforge::platform::getEnvCStr("ARESTRIX_PROSE_DEBUG")) {
                 options.SetLogSeverityLevel(ORT_LOGGING_LEVEL_ERROR);
             }
             if (useDml) {
                 // Escolhe a GPU dedicada (maior VRAM) em vez de assumir o adaptador 0, que em
                 // notebooks hibridos costuma ser a iGPU Intel (bem mais lenta que o CPU).
                 int deviceId = -1;
-                if (const char* envDevice = std::getenv("ARESTRIX_PROSE_DML_DEVICE")) {
+                if (const char* envDevice = ::taskforge::platform::getEnvCStr("ARESTRIX_PROSE_DML_DEVICE")) {
                     deviceId = std::atoi(envDevice);
                 } else {
                     deviceId = bestDmlDevice(detectGpus());

@@ -60,24 +60,42 @@ struct Instant {
 };
 
 bool parseIso(const std::string& s, Instant& out) {
-    int Y, M, D, h = 0, mi = 0, sec = 0;
-    int n = 0;
-    if (std::sscanf(s.c_str(), "%4d-%2d-%2d%n", &Y, &M, &D, &n) < 3) return false;
-    size_t pos = static_cast<size_t>(n);
+    size_t pos = 0;
+    const auto readInt = [&s, &pos](size_t maxDigits, int& value) {
+        const size_t start = pos;
+        value = 0;
+        while (pos < s.size() && pos - start < maxDigits &&
+               std::isdigit(static_cast<unsigned char>(s[pos]))) {
+            value = value * 10 + (s[pos] - '0');
+            ++pos;
+        }
+        return pos > start;
+    };
+    int Y = 0, M = 0, D = 0, h = 0, mi = 0, sec = 0;
+    if (!readInt(4, Y) || pos >= s.size() || s[pos++] != '-' ||
+        !readInt(2, M) || pos >= s.size() || s[pos++] != '-' ||
+        !readInt(2, D)) {
+        return false;
+    }
     if (pos < s.size() && (s[pos] == 'T' || s[pos] == ' ')) {
-        int n2 = 0;
-        int got = std::sscanf(s.c_str() + pos + 1, "%2d:%2d:%2d%n", &h, &mi, &sec, &n2);
-        if (got < 2) return false;
-        if (got == 2) { std::sscanf(s.c_str() + pos + 1, "%2d:%2d%n", &h, &mi, &n2); sec = 0; }
-        pos += 1 + static_cast<size_t>(n2);
+        ++pos;
+        if (!readInt(2, h) || pos >= s.size() || s[pos++] != ':' || !readInt(2, mi)) return false;
+        if (pos < s.size() && s[pos] == ':') {
+            ++pos;
+            if (!readInt(2, sec)) return false;
+        } else {
+            sec = 0;
+        }
     }
     int offset = 0;
     if (pos < s.size()) {
         if (s[pos] == 'Z' && pos + 1 == s.size()) offset = 0;
         else if (s[pos] == '+' || s[pos] == '-') {
+            const int sign = s[pos] == '-' ? -1 : 1;
+            ++pos;
             int oh = 0, om = 0;
-            if (std::sscanf(s.c_str() + pos + 1, "%2d:%2d", &oh, &om) < 2) return false;
-            offset = (oh * 60 + om) * (s[pos] == '-' ? -1 : 1);
+            if (!readInt(2, oh) || pos >= s.size() || s[pos++] != ':' || !readInt(2, om)) return false;
+            offset = (oh * 60 + om) * sign;
         } else return false;
     }
     if (M < 1 || M > 12 || D < 1 || D > 31 || h > 23 || mi > 59 || sec > 60) return false;

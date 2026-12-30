@@ -407,9 +407,9 @@ RunnerExportResult RunnerService::exportRunner(
 
         std::string signingKey;
         if (algorithm == "ed25519") {
-            if (const char* envKey = std::getenv("ARESTRIX_RUNNER_SIGNING_KEY")) {
+            if (const char* envKey = ::taskforge::platform::getEnvCStr("ARESTRIX_RUNNER_SIGNING_KEY")) {
                 signingKey = envKey;
-            } else if (const char* envKeyFile = std::getenv("ARESTRIX_RUNNER_SIGNING_KEY_FILE")) {
+            } else if (const char* envKeyFile = ::taskforge::platform::getEnvCStr("ARESTRIX_RUNNER_SIGNING_KEY_FILE")) {
                 std::ifstream keyFile(envKeyFile);
                 if (keyFile.is_open()) {
                     std::stringstream keyStream;
@@ -426,7 +426,7 @@ RunnerExportResult RunnerService::exportRunner(
                 return res;
             }
         } else if (algorithm == "hmac-sha256") {
-            if (const char* envSecret = std::getenv("ARESTRIX_RUNNER_SIGNING_SECRET")) {
+            if (const char* envSecret = ::taskforge::platform::getEnvCStr("ARESTRIX_RUNNER_SIGNING_SECRET")) {
                 signingKey = envSecret;
             }
             if (signingKey.empty()) {
@@ -470,6 +470,10 @@ RunnerExportResult RunnerService::exportRunner(
         }
         signedPublicKey = sigRes.publicKey;
         signatureRequired = manifest.runner.signature.requiredForExecution;
+#ifndef _WIN32
+        (void)signedPublicKey;
+        (void)signatureRequired;
+#endif
         res.signaturePath = (manifestPath.parent_path() / "runner_manifest.json.sig").string();
     }
 
@@ -549,8 +553,9 @@ bool RunnerService::launchRunner(const fs::path& projectRoot, const std::string&
         );
         return (INT_PTR)hInst > 32;
 #else
-        std::string cmd = "nohup \"" + p.string() + "\" > /dev/null 2>&1 &";
-        return std::system(cmd.c_str()) == 0;
+        platform::ProcessSpec spec;
+        spec.shellCommand = "nohup \"" + p.string() + "\" > /dev/null 2>&1 &";
+        return platform::run(spec).exitCode == 0;
 #endif
     }
 
@@ -567,8 +572,9 @@ bool RunnerService::launchRunner(const fs::path& projectRoot, const std::string&
         );
         return (INT_PTR)hInst > 32;
 #else
-        std::string cmd = "xdg-open \"" + folder.string() + "\" &";
-        return std::system(cmd.c_str()) == 0;
+        platform::ProcessSpec spec;
+        spec.shellCommand = "xdg-open \"" + folder.string() + "\" &";
+        return platform::run(spec).exitCode == 0;
 #endif
     }
     return false;

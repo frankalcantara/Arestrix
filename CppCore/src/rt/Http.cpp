@@ -311,16 +311,18 @@ HttpResponse httpSend(const HttpRequest& req) {
         proc->writeStdin(cfg);
         proc->closeStdin();
         std::string out;
-        platform::ReadStatus st;
-        while ((st = proc->read(out, 200)) != platform::ReadStatus::Eof) {}
+        while (true) {
+            const platform::ReadStatus st = proc->read(out, 200);
+            if (st == platform::ReadStatus::Eof) break;
+        }
         int code = -1;
         proc->wait(5000, code);
         int http = 0;
         // write-out imprime o codigo HTTP (3 digitos) por ultimo; erros do curl vem antes.
         if (out.size() >= 3) {
-            std::string tail = out.substr(out.size() - 3);
+            const std::string tail = out.substr(out.size() - 3);
             if (std::all_of(tail.begin(), tail.end(), [](unsigned char c) { return std::isdigit(c); })) {
-                http = std::atoi(tail.c_str());
+                http = (tail[0] - '0') * 100 + (tail[1] - '0') * 10 + (tail[2] - '0');
             }
         }
         resp.status = http;

@@ -99,7 +99,7 @@ int decideCase(const std::string& nodeId, const std::string& label, const std::s
     const std::string mode = spec.value("mode", std::string("model"));
     const std::string text = gatherNodeInput(spec["source"], label);
 
-    int idx = def;
+    int idx;
     if (mode == "rules") {
         std::vector<std::vector<std::string>> rules;
         const Json& jr = spec["rules"];

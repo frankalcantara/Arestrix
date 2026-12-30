@@ -6,6 +6,7 @@
 // seguidos (cada destino precisaria ser autorizado de novo); credenciais so por variavel de ambiente (bearer_env).
 // Contra DNS rebinding (rt/NetGuard.hpp): o nome e resolvido antes de conectar e recusado se algum endereco for interno; a
 // conexao e fixada no endereco validado (curl) ou o endereco realmente conectado e conferido antes do corpo (WinHTTP).
+#include "platform/Process.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -84,15 +85,36 @@ Url parseUrl(const std::string& url, rt::RuntimeLang lang) {
     return u;
 }
 
+bool parseIpv4(const std::string& host, int out[4]) {
+    size_t pos = 0;
+    for (int i = 0; i < 4; ++i) {
+        const size_t start = pos;
+        int value = 0;
+        while (pos < host.size() && pos - start < 3 &&
+               std::isdigit(static_cast<unsigned char>(host[pos]))) {
+            value = value * 10 + (host[pos] - '0');
+            ++pos;
+        }
+        if (pos == start || value > 255) return false;
+        if (i < 3) {
+            if (pos >= host.size() || host[pos] != '.') return false;
+            ++pos;
+        } else if (pos != host.size()) {
+            return false;
+        }
+        out[i] = value;
+    }
+    return true;
+}
+
 bool isPrivateHost(const std::string& host) {
     if (host == "localhost" || host.size() >= 6 && host.compare(host.size() - 6, 6, ".local") == 0 ||
         host.size() >= 9 && host.compare(host.size() - 9, 9, ".internal") == 0 ||
         host.size() >= 10 && host.compare(host.size() - 10, 10, ".localhost") == 0)
         return true;
     // IPv4 literal
-    int a[4];
-    char tail;
-    if (std::sscanf(host.c_str(), "%d.%d.%d.%d%c", &a[0], &a[1], &a[2], &a[3], &tail) == 4) {
+    int a[4] = {0, 0, 0, 0};
+    if (parseIpv4(host, a)) {
         if (a[0] == 10 || a[0] == 127 || a[0] == 0) return true;
         if (a[0] == 169 && a[1] == 254) return true;
         if (a[0] == 172 && a[1] >= 16 && a[1] <= 31) return true;
@@ -168,7 +190,7 @@ ToolResult send(const Json& a, const Context& ctx, const std::string& method) {
             return fail(rt::langPick(ctx.lang,
                                      "bearer_env deve ser o NOME de uma variavel de ambiente (ex.: MINHA_API_TOKEN).",
                                      "bearer_env must be the NAME of an environment variable (e.g. MY_API_TOKEN)."));
-        const char* v = std::getenv(name.c_str());
+        const char* v = ::taskforge::platform::getEnvCStr(name.c_str());
         if (!v || !*v)
             return fail(rt::langPick(ctx.lang, "A variavel de ambiente ", "The environment variable ") + name +
                         rt::langPick(ctx.lang, " nao esta definida nesta maquina.", " is not defined on this machine."));

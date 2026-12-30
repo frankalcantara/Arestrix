@@ -383,6 +383,13 @@ else()
     ${TP}/ed25519/add_scalar.c ${TP}/ed25519/fe.c ${TP}/ed25519/ge.c ${TP}/ed25519/keypair.c
     ${TP}/ed25519/key_exchange.c ${TP}/ed25519/sc.c ${TP}/ed25519/seed.c ${TP}/ed25519/sha512.c ${TP}/ed25519/sign.c
     ${TP}/ed25519/verify.c PROPERTIES COMPILE_OPTIONS "-w")
+  # Implementacao vendorizada de ed25519 usa aritmetica com deslocamentos de negativos
+  # intencionais; mantem ASan/LSan, mas nao aplica UBSan a este terceiro.
+  if(ARESTRIX_ENABLE_UBSAN)
+    set_source_files_properties(${TP}/ed25519/add_scalar.c ${TP}/ed25519/fe.c ${TP}/ed25519/ge.c ${TP}/ed25519/keypair.c
+      ${TP}/ed25519/key_exchange.c ${TP}/ed25519/sc.c ${TP}/ed25519/seed.c ${TP}/ed25519/sha512.c ${TP}/ed25519/sign.c
+      ${TP}/ed25519/verify.c PROPERTIES COMPILE_OPTIONS "-w;-fno-sanitize=undefined")
+  endif()
 endif()
 
 find_package(Threads REQUIRED)

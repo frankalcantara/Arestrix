@@ -1,3 +1,4 @@
+#include "platform/Process.hpp"
 #include "rt/CreditAuditExecutor.hpp"
 
 #include "memory/MemoryService.hpp"
@@ -59,7 +60,7 @@ memory::CreditAuditExecutionResult runCreditAuditInContainers(
     memory::CreditAuditExecutionResult out;
     std::string command = options.command.empty() ? request.containerCommand : options.command;
     if (command.empty()) {
-        const char* env = std::getenv("ARESTRIX_AUDIT_ARM_COMMAND");
+        const char* env = ::taskforge::platform::getEnvCStr("ARESTRIX_AUDIT_ARM_COMMAND");
         if (env) command = env;
     }
     if (command.empty()) {

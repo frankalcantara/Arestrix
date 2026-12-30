@@ -330,11 +330,11 @@ AgentSpec parseSpec(const json& j, const std::string& nodeId, const std::string&
         s.compression.prose = c.value("prose", false);
     }
     // A/B e adocao antecipada: ARESTRIX_CONTEXT_COMPRESSION=0|1 sobrepoe o spec.
-    if (const char* env = std::getenv("ARESTRIX_CONTEXT_COMPRESSION")) {
+    if (const char* env = ::taskforge::platform::getEnvCStr("ARESTRIX_CONTEXT_COMPRESSION")) {
         if (*env) s.compression.enabled = std::string(env) != "0";
     }
     // A/B da compactacao de historico: 0|1 sobrepoe o spec, sem mudar o padrao.
-    if (const char* env = std::getenv("ARESTRIX_MEMORY_CONTEXT_COMPACTION")) {
+    if (const char* env = ::taskforge::platform::getEnvCStr("ARESTRIX_MEMORY_CONTEXT_COMPACTION")) {
         if (*env) s.memoryContextCompaction = std::string(env) != "0";
     }
     // A ferramenta de recuperacao so existe quando ha compressao: sem CCR ela nao teria o que ler.
@@ -351,7 +351,7 @@ int registerRun(const std::string& nodeId, int maxRuns) {
     static std::map<std::string, int> runs;
     std::lock_guard<std::mutex> lock(mtx);
     int n = ++runs[nodeId];
-    const std::string env = std::getenv("ARESTRIX_MAX_AGENT_RUNS") ? std::getenv("ARESTRIX_MAX_AGENT_RUNS") : "";
+    const std::string env = ::taskforge::platform::getEnv("ARESTRIX_MAX_AGENT_RUNS");
     int limit = maxRuns;
     if (!env.empty()) { try { limit = std::stoi(env); } catch (...) {} }
     if (limit > 0 && n > limit) {
@@ -415,7 +415,7 @@ std::string runAgent(const std::string& nodeId, const std::string& label, const 
 
     // A/B controlado no mesmo grafo: o braco ON consulta um banco congelado,
     // entao nenhuma escrita de aprendizado pode acontecer durante a medicao.
-    const char* abArmEnv = std::getenv("ARESTRIX_AB_ARM");
+    const char* abArmEnv = ::taskforge::platform::getEnvCStr("ARESTRIX_AB_ARM");
     const bool abArmOn = abArmEnv && std::string(abArmEnv) == "on";
     if (abArmOn) {
         spec.memoryWriteEnabled = false;
@@ -425,7 +425,7 @@ std::string runAgent(const std::string& nodeId, const std::string& label, const 
     }
 
     // A/B controlado no mesmo grafo: desliga injecao e ferramentas de memoria sem editar o JSON.
-    if (spec.memoryForceDisabled || std::getenv("ARESTRIX_MEMORY_DISABLE") != nullptr) {
+    if (spec.memoryForceDisabled || ::taskforge::platform::getEnvCStr("ARESTRIX_MEMORY_DISABLE") != nullptr) {
         spec.memoryEnabled = false;
         spec.memoryContextCompaction = false;
         spec.memoryContext.clear();
@@ -861,7 +861,7 @@ std::string runAgent(const std::string& nodeId, const std::string& label, const 
         ccr = std::make_unique<compress::CcrStore>(compress::defaultCcrRoot(), spec.memoryProjectId, runId);
         tctx.ccrDir = ccr->directory();
         if (spec.compression.prose) {
-            const char* envDir = std::getenv("ARESTRIX_PROSE_MODEL_DIR");
+            const char* envDir = ::taskforge::platform::getEnvCStr("ARESTRIX_PROSE_MODEL_DIR");
             const std::string dir = (envDir && *envDir) ? std::string(envDir) : compress::defaultProseModelDir();
             auto parsed = compress::ProseTokenizer::fromJsonFile((fs::path(dir) / "tokenizer.json").string());
             if (parsed) proseTokenizer = std::make_unique<compress::ProseTokenizer>(std::move(*parsed));
@@ -1268,7 +1268,7 @@ std::string runAgent(const std::string& nodeId, const std::string& label, const 
             chat.messages.push_back(std::move(reply));
             if (t.toolCalls.empty()) { finished = true; break; }
 
-            const char* parallelEnv = std::getenv("ARESTRIX_PARALLEL_CALLS");
+            const char* parallelEnv = ::taskforge::platform::getEnvCStr("ARESTRIX_PARALLEL_CALLS");
             const bool parallelAllowed = !(parallelEnv && std::string(parallelEnv) == "0");
             const bool parallelBatch = parallelAllowed && t.toolCalls.size() > 1 &&
                 std::all_of(t.toolCalls.begin(), t.toolCalls.end(),

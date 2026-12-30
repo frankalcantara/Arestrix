@@ -1,3 +1,4 @@
+#include "platform/Process.hpp"
 #include "rt/compress/CcrStore.hpp"
 
 #include <algorithm>
@@ -56,23 +57,23 @@ struct CacheFile {
 } // namespace
 
 std::filesystem::path defaultCcrRoot() {
-    if (const char* override = std::getenv("ARESTRIX_CCR_DIR")) {
+    if (const char* override = ::taskforge::platform::getEnvCStr("ARESTRIX_CCR_DIR")) {
         if (*override) return std::filesystem::path(override);
     }
 #ifdef _WIN32
     for (const char* env : {"LOCALAPPDATA", "APPDATA"}) {
-        const char* value = std::getenv(env);
+        const char* value = ::taskforge::platform::getEnvCStr(env);
         if (value && *value) return std::filesystem::path(value) / "Arestrix" / "ccr";
     }
 #elif defined(__APPLE__)
-    if (const char* home = std::getenv("HOME")) {
+    if (const char* home = ::taskforge::platform::getEnvCStr("HOME")) {
         if (*home) return std::filesystem::path(home) / "Library" / "Application Support" / "Arestrix" / "ccr";
     }
 #else
-    if (const char* xdg = std::getenv("XDG_DATA_HOME")) {
+    if (const char* xdg = ::taskforge::platform::getEnvCStr("XDG_DATA_HOME")) {
         if (*xdg) return std::filesystem::path(xdg) / "Arestrix" / "ccr";
     }
-    if (const char* home = std::getenv("HOME")) {
+    if (const char* home = ::taskforge::platform::getEnvCStr("HOME")) {
         if (*home) return std::filesystem::path(home) / ".local" / "share" / "Arestrix" / "ccr";
     }
 #endif

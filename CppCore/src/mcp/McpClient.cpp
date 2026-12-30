@@ -437,7 +437,7 @@ McpServerConfig McpClient::expandConfig(const McpServerConfig& config) {
                     for (char c : name)
                         if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_')) ok = false;
                     if (ok) {
-                        const char* v = std::getenv(name.c_str());
+                        const char* v = ::taskforge::platform::getEnvCStr(name.c_str());
                         if (v && *v) out += v;
                         else if (hasFallback) out += fallback;
                         else throw McpError(McpErrorCode::EnvVarUnset, name);

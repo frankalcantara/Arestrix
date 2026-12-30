@@ -78,6 +78,11 @@ bool commandExists(const std::string& program);
 // Variavel de ambiente (vazio se ausente).
 std::string getEnv(const std::string& name);
 
+// Leitura de ambiente com ponteiro opcional (nullptr se ausente), segura para uso concorrente
+// entre threads do processo. O ponteiro devolvido aponta para copia thread-local e permanece
+// valido por algumas leituras seguintes na mesma thread.
+const char* getEnvCStr(const char* name);
+
 // Define/remove uma variavel apenas no processo atual (nao persiste no usuario).
 // Usado pelo runtime local gerenciado, cuja porta e chave mudam a cada execucao.
 bool setProcessEnv(const std::string& name, const std::string& value);

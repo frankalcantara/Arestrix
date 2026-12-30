@@ -8,10 +8,13 @@ namespace mcp {
 namespace {
 
 struct Entry {
-    McpErrorCode code;
     const char* name;      // como trafega no JSON (contrato com o frontend)
     const char* message;   // mensagem humana padrao (pt, ASCII)
+    McpErrorCode code;
     bool withDetail;       // anexa o detalhe dinamico ao final da mensagem
+
+    constexpr Entry(McpErrorCode c, const char* n, const char* m, bool d)
+        : name(n), message(m), code(c), withDetail(d) {}
 };
 
 constexpr Entry kTable[] = {

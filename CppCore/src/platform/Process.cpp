@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <system_error>
 #include <thread>
 
 #ifdef _WIN32
@@ -342,6 +343,19 @@ std::string getEnv(const std::string& name) {
     return narrow(v);
 }
 
+const char* getEnvCStr(const char* name) {
+    if (!name) return nullptr;
+    thread_local std::string slots[16];
+    thread_local size_t next = 0;
+    std::wstring w = widen(name);
+    SetLastError(0);
+    const DWORD n = GetEnvironmentVariableW(w.c_str(), nullptr, 0);
+    if (n == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND) return nullptr;
+    std::string& slot = slots[next++ % (sizeof(slots) / sizeof(slots[0]))];
+    slot = getEnv(name);
+    return slot.c_str();
+}
+
 bool setProcessEnv(const std::string& name, const std::string& value) {
     if (name.empty() || name.size() > 128 || value.find('\0') != std::string::npos) return false;
     std::wstring wname = widen(name);
@@ -524,6 +538,10 @@ bool openFolderInExplorer(const std::filesystem::path& path) {
 #else
 namespace {
 
+// Serializa leituras e alteracoes do ambiente do processo. Chamadas diretas a setenv/unsetenv
+// no filho recem-fork ficam fora deste mutex (filho POSIX e single-thread).
+std::mutex g_envMutex;
+
 class PosixProcess : public Process {
 public:
     pid_t pid = -1;
@@ -553,8 +571,8 @@ public:
     }
 
     ~PosixProcess() override {
-        kill();
-        closeStdin();
+        PosixProcess::kill();
+        PosixProcess::closeStdin();
         if (outFd >= 0) ::close(outFd);
         if (waiter.joinable()) waiter.join();
     }
@@ -653,9 +671,9 @@ std::unique_ptr<Process> Process::start(const ProcessSpec& spec, std::string& er
                 std::string name = kv.substr(0, kv.find('='));
                 if (looksLikeSecretName(name)) doomed.push_back(name);
             }
-            for (const auto& n : doomed) ::unsetenv(n.c_str());
+            for (const auto& n : doomed) ::unsetenv(n.c_str()); // NOLINT(concurrency-mt-unsafe) - filho recem-fork e single-thread
         }
-        for (const auto& kv : spec.env) ::setenv(kv.first.c_str(), kv.second.c_str(), 1);
+        for (const auto& kv : spec.env) ::setenv(kv.first.c_str(), kv.second.c_str(), 1); // NOLINT(concurrency-mt-unsafe) - filho recem-fork e single-thread
         if (!spec.workingDir.empty() && ::chdir(spec.workingDir.c_str()) != 0) {
             int e = errno;
             if (::write(errPipe[1], &e, sizeof(e)) < 0) {}
@@ -684,7 +702,7 @@ std::unique_ptr<Process> Process::start(const ProcessSpec& spec, std::string& er
         ::waitpid(pid, nullptr, 0);
         ::close(outPipe[0]);
         if (inPipe[1] >= 0) ::close(inPipe[1]);
-        error = "Falha ao iniciar '" + argv[0] + "': " + std::strerror(childErr);
+        error = "Falha ao iniciar '" + argv[0] + "': " + std::error_code(childErr, std::generic_category()).message();
         return nullptr;
     }
 
@@ -704,9 +722,8 @@ std::filesystem::path executablePath() {
 
 bool commandExists(const std::string& program) {
     if (program.find('/') != std::string::npos) return ::access(program.c_str(), X_OK) == 0;
-    const char* path = std::getenv("PATH");
-    if (!path) return false;
-    std::string p(path);
+    const std::string p = getEnv("PATH");
+    if (p.empty()) return false;
     size_t start = 0;
     while (start <= p.size()) {
         size_t end = p.find(':', start);
@@ -718,23 +735,51 @@ bool commandExists(const std::string& program) {
     return false;
 }
 
+namespace {
+
+bool readEnvCopy(const char* name, std::string& out) {
+    if (!name) return false;
+    std::lock_guard<std::mutex> lock(g_envMutex);
+    const char* v = std::getenv(name); // NOLINT(concurrency-mt-unsafe) - leitura serializada por g_envMutex
+    if (!v) return false;
+    out = v;
+    return true;
+}
+
+} // namespace
+
 std::string getEnv(const std::string& name) {
-    const char* v = std::getenv(name.c_str());
-    return v ? std::string(v) : std::string();
+    std::string value;
+    readEnvCopy(name.c_str(), value);
+    return value;
+}
+
+const char* getEnvCStr(const char* name) {
+    thread_local std::string slots[16];
+    thread_local size_t next = 0;
+    std::string value;
+    if (!readEnvCopy(name, value)) return nullptr;
+    std::string& slot = slots[next++ % (sizeof(slots) / sizeof(slots[0]))];
+    slot = std::move(value);
+    return slot.c_str();
 }
 
 bool setProcessEnv(const std::string& name, const std::string& value) {
     if (name.empty() || name.size() > 128 || value.find('\0') != std::string::npos) return false;
-    if (value.empty()) return ::unsetenv(name.c_str()) == 0;
-    return ::setenv(name.c_str(), value.c_str(), 1) == 0;
+    std::lock_guard<std::mutex> lock(g_envMutex);
+    if (value.empty()) return ::unsetenv(name.c_str()) == 0; // NOLINT(concurrency-mt-unsafe) - protegido por g_envMutex
+    return ::setenv(name.c_str(), value.c_str(), 1) == 0; // NOLINT(concurrency-mt-unsafe) - protegido por g_envMutex
 }
 
 bool clearUserEnv(const std::string& name) {
     if (name.empty() || name.size() > 128) return false;
-    ::unsetenv(name.c_str());
+    {
+        std::lock_guard<std::mutex> lock(g_envMutex);
+        ::unsetenv(name.c_str()); // NOLINT(concurrency-mt-unsafe) - protegido por g_envMutex
+    }
 
-    const char* home = std::getenv("HOME");
-    if (!home) return true;
+    const std::string home = getEnv("HOME");
+    if (home.empty()) return true;
     const std::filesystem::path file = std::filesystem::path(home) / ".config" / "arestrix" / "env";
     std::ifstream in(file);
     if (!in.is_open()) return true;
@@ -757,10 +802,13 @@ bool setUserEnv(const std::string& name, const std::string& value) {
         if (!(isalnum((unsigned char)c) || c == '_')) return false;
     }
     if (value.empty() || value.size() > 8192 || value.find('\0') != std::string::npos) return false;
-    ::setenv(name.c_str(), value.c_str(), 1);
+    {
+        std::lock_guard<std::mutex> lock(g_envMutex);
+        ::setenv(name.c_str(), value.c_str(), 1); // NOLINT(concurrency-mt-unsafe) - protegido por g_envMutex
+    }
 
-    const char* home = std::getenv("HOME");
-    if (!home) return true;
+    const std::string home = getEnv("HOME");
+    if (home.empty()) return true;
     std::filesystem::path dir = std::filesystem::path(home) / ".config" / "arestrix";
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
@@ -792,8 +840,8 @@ bool setUserEnv(const std::string& name, const std::string& value) {
 
 namespace {
 std::filesystem::path persistedEnvFile() {
-    const char* home = std::getenv("HOME");
-    return home ? std::filesystem::path(home) / ".config" / "arestrix" / "env" : std::filesystem::path();
+    const std::string home = getEnv("HOME");
+    return !home.empty() ? std::filesystem::path(home) / ".config" / "arestrix" / "env" : std::filesystem::path();
 }
 
 std::string unquoteEnv(const std::string& raw) {
@@ -899,7 +947,8 @@ std::string pickFileDialog(const std::string& title,
 
 std::vector<std::string> listRoots() {
     std::vector<std::string> roots{"/"};
-    if (const char* home = std::getenv("HOME")) roots.push_back(home);
+    const std::string home = getEnv("HOME");
+    if (!home.empty()) roots.push_back(home);
     return roots;
 }
 
