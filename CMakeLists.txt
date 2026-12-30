@@ -197,6 +197,9 @@ target_link_libraries(arestrix_gateway_core PUBLIC arestrix_core arestrix_securi
 add_library(arestrix_core STATIC
   ${SRC}/util/Json.cpp
   ${SRC}/platform/Process.cpp
+  ${SRC}/core/Graph.cpp
+  ${SRC}/compiler/TaskflowGenerator.cpp
+  ${SRC}/build/BuildService.cpp
   ${SRC}/sandbox/HostProcessDriver.cpp
   ${SRC}/sandbox/DockerSandboxDriver.cpp
   ${SRC}/sandbox/MicroVMSandboxDriver.cpp
@@ -413,10 +416,7 @@ add_custom_command(TARGET arestrix_core POST_BUILD
 # ---------------------------------------------------------------------------
 add_executable(arestrix-cli
   ${SRC}/cli/cli_main.cpp
-  ${SRC}/cli/Cli.cpp
-  ${SRC}/core/Graph.cpp
-  ${SRC}/compiler/TaskflowGenerator.cpp
-  ${SRC}/build/BuildService.cpp)
+  ${SRC}/cli/Cli.cpp)
 target_link_libraries(arestrix-cli PRIVATE arestrix_core arestrix_security_flags)
 target_compile_definitions(arestrix-cli PRIVATE ARESTRIX_CLI_VERSION="${ARESTRIX_VERSION}")
 if(WIN32)
@@ -509,9 +509,6 @@ if(ARESTRIX_BUILD_STUDIO)
 
   add_executable(arestrix
     ${SRC}/main.cpp
-    ${SRC}/core/Graph.cpp
-    ${SRC}/compiler/TaskflowGenerator.cpp
-    ${SRC}/build/BuildService.cpp
     ${SRC}/cli/Cli.cpp
     ${SRC}/project/ProjectManager.cpp
     ${SRC}/pi/PiProjectScanner.cpp
@@ -547,9 +544,6 @@ if(ARESTRIX_BUILD_TESTS)
   enable_testing()
   add_executable(arestrix_tests
     ${CMAKE_SOURCE_DIR}/CppCore/tests/main.cpp
-    ${SRC}/core/Graph.cpp
-    ${SRC}/compiler/TaskflowGenerator.cpp
-    ${SRC}/build/BuildService.cpp
     ${SRC}/project/ProjectManager.cpp)
   target_link_libraries(arestrix_tests PRIVATE arestrix_gateway_core arestrix_core arestrix_security_flags)
   add_test(NAME arestrix_tests COMMAND arestrix_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
