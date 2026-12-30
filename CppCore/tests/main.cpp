@@ -2505,7 +2505,8 @@ TEST(memory_index_pending_respects_object_and_time_budgets) {
 
     // Servidor fora do ar: a rodada termina sem excecao e o estado fica failed.
     memory.setEmbeddingProvider(pId, std::make_shared<FailingEmbeddingProvider>());
-    const auto failed = memory.indexPending(pId, 1000, 10);
+    // Orcamento amplo para o carregamento dos pendentes mesmo sob instrumentacao (TSan).
+    const auto failed = memory.indexPending(pId, 30000, 10);
     CHECK(!failed.value("ok", true));
     CHECK(failed.value("state", std::string()) == "failed");
     CHECK(failed.value("failedThisRun", 0LL) > 0);
